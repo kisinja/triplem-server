@@ -27,4 +27,22 @@ function rateLimit({
   };
 }
 
-module.exports = { rateLimit };
+const roomLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: "Too many watch party requests. Please try again.",
+});
+
+const createRoomLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  message: "Too many rooms created. Please try again.",
+});
+
+const adminLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 300,
+  message: "Too many admin requests. Please try again later.",
+});
+
+module.exports = { rateLimit, roomLimiter, createRoomLimiter, adminLimiter };

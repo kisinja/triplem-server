@@ -2,6 +2,11 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const morgan = require("morgan");
+
+const http = require("node:http");
+
+const { initializeSocketServer } = require("./sockets");
+
 const playerRoutes = require("./routes/player.route");
 const authRoutes = require("./routes/auth.routes");
 const paymentRoutes = require("./routes/payment.routes");
@@ -14,19 +19,25 @@ const publicRoutes = require("./routes/public.routes");
 const adminRoutes = require("./routes/admin.routes");
 const promoterRoutes = require("./routes/promoter.routes");
 const libraryRoutes = require("./routes/library.routes");
+const watchRoomRoutes = require("./routes/watchRoom.routes");
 
 const { requireAuth } = require("./middleware/auth");
 const { requireAdmin } = require("./middleware/admin");
 const { errorHandler, notFoundHandler } = require("./middleware/error-handler");
-const { rateLimit } = require("./middleware/rate-limit");
+const { adminLimiter } = require("./middleware/rate-limit");
 
 const app = express();
+const httpServer = http.createServer(app);
 app.set("trust proxy", 1); // Render is behind a proxy; needed for per-IP limits
 const PORT = process.env.PORT || 3000;
 
 const allowedOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(",").map((origin) => origin.trim())
   : [];
+
+const io = initializeSocketServer(httpServer, allowedOrigins);
+
+app.set("io", io);
 
 app.use(
   cors({
@@ -43,6 +54,7 @@ app.use(
 );
 app.use(morgan("dev"));
 
+/* ================ Routes ================= */
 app.use("/api/auth", authRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/payments", paymentRoutes);
@@ -54,12 +66,7 @@ app.use("/api/", playerRoutes);
 app.use("/api/feed", feedRoutes);
 app.use("/api/promoter", promoterRoutes);
 app.use("/api/library", libraryRoutes);
-
-const adminLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000,
-  max: 300,
-  message: "Too many admin requests. Please try again later.",
-});
+app.use("/api/watch-rooms", watchRoomRoutes);
 
 app.use("/api/admin", adminLimiter, requireAuth, requireAdmin, adminRoutes);
 
@@ -99,6 +106,8 @@ app.get("/", (_req, res) => {
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-app.listen(PORT, () => {
+httpServer.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
+
+  console.log("Socket.IO server initialized.");
 });

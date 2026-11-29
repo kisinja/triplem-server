@@ -48,11 +48,24 @@ enum CommissionStatus {
   CANCELLED // refund before payout
 }
 
+enum WatchRoomStatus {
+  WAITING
+  WATCHING
+  ENDED
+}
+
+enum WatchRoomRole {
+  HOST
+  GUEST
+}
+
 model User {
   id           String  @id @default(uuid())
   email        String  @unique
   passwordHash String?
   name         String?
+
+  avatarUrl String?  @default("https://user63482.na.imgto.link/public/20261129/3d8c5d3ad03d838a08e0bc67-cat.avif")
 
   phoneNumber String?
 
@@ -81,6 +94,11 @@ model User {
 
   watchlist    WatchlistItem[]
   watchHistory WatchHistoryItem[]
+
+  // Watch Party
+  hostedWatchRooms  WatchRoom[]        @relation("WatchRoomHost")
+  watchRoomMembers  WatchRoomMember[]
+  watchRoomMessages WatchRoomMessage[]
 
   @@index([createdAt])
   @@index([subscriptionExpiresAt])
@@ -291,4 +309,78 @@ model WatchHistoryItem {
 
   @@id([userId, type, tmdbId])
   @@index([userId, updatedAt])
+}
+
+/**
+ * Triple M Watch Party
+ */
+model WatchRoom {
+  id       String @id @default(uuid())
+  roomCode String @unique
+  name     String
+
+  hostId String
+  host   User   @relation("WatchRoomHost", fields: [hostId], references: [id], onDelete: Cascade)
+
+  type   TitleType
+  tmdbId Int
+  title  String
+  poster String?
+
+  season  Int?
+  episode Int?
+
+  maxMembers Int @default(4)
+
+  isLocked         Boolean @default(false)
+  textChatEnabled  Boolean @default(true)
+  voiceChatEnabled Boolean @default(true)
+
+  status WatchRoomStatus @default(WAITING)
+
+  members  WatchRoomMember[]
+  messages WatchRoomMessage[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  endedAt   DateTime?
+
+  @@index([hostId, status])
+  @@index([status, updatedAt])
+}
+
+model WatchRoomMember {
+  id String @id @default(uuid())
+
+  roomId String
+  room   WatchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  role WatchRoomRole @default(GUEST)
+
+  joinedAt DateTime  @default(now())
+  leftAt   DateTime?
+  kickedAt DateTime?
+
+  @@unique([roomId, userId])
+  @@index([roomId, leftAt])
+  @@index([userId, leftAt])
+}
+
+model WatchRoomMessage {
+  id String @id @default(uuid())
+
+  roomId String
+  room   WatchRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  message String
+
+  createdAt DateTime @default(now())
+
+  @@index([roomId, createdAt])
 }
