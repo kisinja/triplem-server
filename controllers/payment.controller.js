@@ -134,15 +134,25 @@ async function initialize(req, res) {
       },
     );
 
-    if (stkRes.ResponseCode !== "0") {
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: { status: "FAILED" },
+    if (String(stkRes.ResponseCode) !== "0") {
+      const failureReason =
+        stkRes.errorMessage ||
+        stkRes.ResponseDescription ||
+        stkRes.CustomerMessage ||
+        "M-Pesa rejected the payment request.";
+
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: "PENDING",
+        },
+        data: {
+          status: "FAILED",
+          failureReason: String(failureReason).slice(0, 1000),
+        },
       });
-      throw new AppError(
-        400,
-        stkRes.errorMessage || "Failed to initiate M-Pesa payment",
-      );
+
+      throw new AppError(400, "Failed to initiate M-Pesa payment.");
     }
 
     // Save CheckoutRequestID for callback matching
@@ -164,13 +174,42 @@ async function initialize(req, res) {
       checkoutRequestId: stkRes.CheckoutRequestID,
     });
   } catch (err) {
-    // Mark as failed if STK push itself fails
-    await prisma.payment
-      .update({
-        where: { id: payment.id },
-        data: { status: "FAILED" },
-      })
-      .catch(() => {});
+    const providerResponse = err.response?.data;
+
+    const providerReason =
+      providerResponse?.errorMessage ||
+      providerResponse?.ResponseDescription ||
+      providerResponse?.ResultDesc ||
+      providerResponse?.CustomerMessage;
+
+    const failureReason =
+      typeof providerReason === "string" && providerReason.trim()
+        ? providerReason.trim().slice(0, 1000)
+        : "Unable to initiate M-Pesa payment.";
+
+    // A timeout or connection failure does not necessarily
+    // mean that M-Pesa rejected the transaction.
+    const uncertainOutcome =
+      err.isAxiosError && (!err.response || err.response.status >= 500);
+
+    try {
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: "PENDING",
+        },
+        data: {
+          ...(uncertainOutcome ? {} : { status: "FAILED" }),
+
+          failureReason: uncertainOutcome
+            ? "Unable to confirm the payment request. Provider verification required."
+            : failureReason,
+        },
+      });
+    } catch (updateError) {
+      console.error("Unable to record payment failure:", updateError.message);
+    }
+
     throw err;
   }
 }
@@ -199,6 +238,7 @@ async function fulfillReference(reference, extra = {}) {
         status: "SUCCEEDED",
         mpesaReceipt: extra.mpesaReceipt || null,
         paidAt: new Date(),
+        failureReason: null,
       },
     });
     if (claimed.count === 0) return;
