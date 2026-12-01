@@ -14,6 +14,8 @@ const {
   withRoomQueue,
 } = require("./room.events");
 
+const { removeSocketVoice } = require("./voice.events");
+
 function registerEvent(socket, event, handler) {
   socket.on(event, async (data, ack) => {
     const reply = typeof ack === "function" ? ack : () => {};
@@ -68,8 +70,13 @@ async function detachSocket(socket) {
       return;
     }
 
+    // Disconnect voice before clearing
+    // the main room connection.
+    await removeSocketVoice(socket, roomId, "room-disconnected");
+
     socket.data.roomId = null;
     socket.data.roomCode = null;
+    socket.data.voiceRoomId = null;
 
     await socket.leave(roomChannel(roomId));
 

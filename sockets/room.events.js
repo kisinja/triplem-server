@@ -9,6 +9,13 @@ const {
   clearRoomPresence,
 } = require("./presence");
 
+const {
+  removeVoiceConnection,
+  closeVoiceRoom,
+  reconcileVoiceRoom,
+  broadcastVoiceState,
+} = require("./voice.events");
+
 let io = null;
 
 function initializeRoomEvents(socketServer) {
@@ -55,6 +62,9 @@ async function buildRoomState(roomId) {
 async function evictParticipant(roomId, userId, reason = "left") {
   if (!io) return;
 
+  // Remove the participant from voice first.
+  await removeVoiceConnection(roomId, userId, null, reason);
+
   const channel = roomChannel(roomId);
 
   const sockets = await io.in(channel).fetchSockets();
@@ -71,12 +81,12 @@ async function evictParticipant(roomId, userId, reason = "left") {
 
     await socket.leave(channel);
 
-    // This phase uses a single Socket.IO server.
     const localSocket = io.sockets.sockets.get(socket.id);
 
     if (localSocket?.data.roomId === roomId) {
       localSocket.data.roomId = null;
       localSocket.data.roomCode = null;
+      localSocket.data.voiceRoomId = null;
     }
   }
 
@@ -85,6 +95,9 @@ async function evictParticipant(roomId, userId, reason = "left") {
 
 async function closeRoom(roomId) {
   if (!io) return;
+
+  // Remove all voice participants.
+  await closeVoiceRoom(roomId, "room-ended");
 
   const channel = roomChannel(roomId);
 
@@ -103,6 +116,7 @@ async function closeRoom(roomId) {
     if (localSocket?.data.roomId === roomId) {
       localSocket.data.roomId = null;
       localSocket.data.roomCode = null;
+      localSocket.data.voiceRoomId = null;
     }
   }
 
@@ -116,6 +130,7 @@ async function broadcastRoomState(roomId) {
 
   if (!room || room.status === "ENDED") {
     await closeRoom(roomId);
+
     return;
   }
 
@@ -142,13 +157,19 @@ async function broadcastRoomState(roomId) {
       return null;
     }
 
+    // Enforce current voice permissions
+    // and remove unauthorized voice users.
+    await reconcileVoiceRoom(currentRoom);
+
     const members = currentRoom.members.map((member) => ({
       ...member,
+
       ...getParticipantStatus(currentRoom.id, member.userId),
     }));
 
     const state = {
       ...currentRoom,
+
       members,
 
       memberCount: members.length,
@@ -159,7 +180,7 @@ async function broadcastRoomState(roomId) {
         .length,
     };
 
-    const allowedUsers = new Set(members.map((member) => member.userId));
+    const currentAllowedUsers = new Set(members.map((member) => member.userId));
 
     const socketIds = io.sockets.adapter.rooms.get(roomChannel(roomId));
 
@@ -167,9 +188,11 @@ async function broadcastRoomState(roomId) {
       for (const socketId of socketIds) {
         const participant = io.sockets.sockets.get(socketId);
 
-        if (!participant?.connected) continue;
+        if (!participant?.connected) {
+          continue;
+        }
 
-        if (!allowedUsers.has(participant.data.userId)) {
+        if (!currentAllowedUsers.has(participant.data.userId)) {
           continue;
         }
 
@@ -188,11 +211,16 @@ async function broadcastRoomState(roomId) {
       }
     }
 
+    // Synchronize the voice participant list
+    // with all authorized room members.
+    broadcastVoiceState(currentRoom);
+
     return state;
   });
 
   if (!updatedRoom) {
     await closeRoom(roomId);
+
     return;
   }
 

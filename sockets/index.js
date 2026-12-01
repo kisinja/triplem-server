@@ -6,7 +6,13 @@ const { initializeRoomEvents } = require("./room.events");
 
 const { registerRoomHandlers } = require("./room.socket");
 
-const {registerChatHandlers} = require("./chat.socket");
+const { registerChatHandlers } = require("./chat.socket");
+
+const { initializeVoiceEvents } = require("./voice.events");
+
+const { registerVoiceHandlers } = require("./voice.socket");
+
+const MAX_SOCKET_EVENTS = 250;
 
 function initializeSocketServer(httpServer, allowedOrigins = []) {
   const io = new Server(httpServer, {
@@ -30,6 +36,7 @@ function initializeSocketServer(httpServer, allowedOrigins = []) {
   });
 
   initializeRoomEvents(io);
+  initializeVoiceEvents(io);
 
   // Authenticate every new socket connection.
   io.use(authenticateSocket);
@@ -37,12 +44,14 @@ function initializeSocketServer(httpServer, allowedOrigins = []) {
   io.on("connection", (socket) => {
     socket.data.roomId = null;
     socket.data.roomCode = null;
+    socket.data.voiceRoomId = null;
 
     console.log(`Socket connected: ${socket.id}`);
 
     registerRoomHandlers(socket);
 
     registerChatHandlers(io, socket);
+    registerVoiceHandlers(io, socket);
 
     // Basic per-connection event rate limiting.
     let eventCount = 0;
@@ -58,7 +67,7 @@ function initializeSocketServer(httpServer, allowedOrigins = []) {
 
       eventCount++;
 
-      if (eventCount > 100) {
+      if (eventCount > MAX_SOCKET_EVENTS) {
         socket.emit("room:error", {
           success: false,
           status: 429,

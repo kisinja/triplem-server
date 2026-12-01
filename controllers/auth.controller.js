@@ -91,10 +91,11 @@ function validateCredentials(body, includeName = false) {
 
 function toPublicUser(user) {
   return {
-    id: user.id, // UUID string
+    id: user.id,
     email: user.email,
     name: user.name ?? null,
     phoneNumber: user.phoneNumber ?? null,
+    avatarUrl: user.avatarUrl ?? null,
     role: user.role ?? "USER",
     createdAt: user.createdAt,
   };
@@ -149,10 +150,12 @@ async function register(req, res) {
         id: true,
         email: true,
         name: true,
+        phoneNumber: true,
+        avatarUrl: true,
         role: true,
         subscriptionExpiresAt: true,
         createdAt: true,
-        referredByCode: true, // optional: omit from public response if you prefer
+        referredByCode: true,
       },
     });
   } catch (err) {
@@ -212,6 +215,7 @@ async function getMe(req, res, next) {
         email: true,
         name: true,
         phoneNumber: true,
+        avatarUrl: true,
         role: true,
         createdAt: true,
         subscriptionExpiresAt: true,
