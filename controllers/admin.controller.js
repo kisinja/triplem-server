@@ -1,6 +1,11 @@
 const prisma = require("../lib/prisma");
 const { AppError } = require("../middleware/error-handler");
-const { sendPasswordResetEmail } = require("../utils/email");
+const {
+  sendPasswordResetEmail,
+  sendContactReplyEmail,
+  sendAdminUserEmail,
+  INBOXES,
+} = require("../utils/email");
 const { writeAudit } = require("../utils/audit");
 const { createPasswordResetLink } = require("../utils/password-reset");
 const {
@@ -21,6 +26,7 @@ const USER_SELECT = {
   createdAt: true,
   updatedAt: true,
   subscriptionExpiresAt: true,
+  avatarUrl: true,
 };
 const PAYMENT_SELECT = {
   id: true,
@@ -893,6 +899,36 @@ async function listMessages(req, res) {
         createdAt: true,
         resolvedAt: true,
         resolvedById: true,
+
+        replies: {
+          orderBy: {
+            createdAt: "asc",
+          },
+          select: {
+            id: true,
+            subject: true,
+            message: true,
+            sender: true,
+            recipient: true,
+            status: true,
+            failureReason: true,
+            createdAt: true,
+            sentAt: true,
+
+            admin: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+        },
+
+        _count: {
+          select: {
+            replies: true,
+          },
+        },
       },
       orderBy,
       skip,
@@ -1087,6 +1123,406 @@ async function deleteBlockedTitle(req, res) {
   res.json({ success: true });
 }
 
+async function replyToMessage(req, res) {
+  const id = getUuid(req.params.id, "Message id");
+
+  assertObject(req.body);
+
+  assertAllowedKeys(req.body, ["subject", "message", "resolve"]);
+
+  const replyMessage = requiredString(req.body.message, "Reply message", 10000);
+
+  if (req.body.resolve !== undefined && typeof req.body.resolve !== "boolean") {
+    throw new AppError(400, "resolve must be a boolean.");
+  }
+
+  const shouldResolve = req.body.resolve === true;
+
+  // Retrieve the original contact message.
+  const contact = await prisma.contactMessage.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      subject: true,
+      message: true,
+      status: true,
+    },
+  });
+
+  if (!contact) {
+    throw new AppError(404, "Message not found.");
+  }
+
+  if (!contact.email) {
+    throw new AppError(400, "This message does not have a recipient email.");
+  }
+
+  // Generate a default reply subject.
+  const originalSubject = contact.subject?.trim() || "Triple M Movies inquiry";
+
+  const defaultSubject = /^re:/i.test(originalSubject)
+    ? originalSubject
+    : `Re: ${originalSubject}`;
+
+  const subject = requiredString(
+    req.body.subject ?? defaultSubject,
+    "Subject",
+    200,
+  ).replace(/[\r\n]+/g, " ");
+
+  // Record the reply before contacting the email provider.
+  const reply = await prisma.contactMessageReply.create({
+    data: {
+      contactMessageId: contact.id,
+      adminId: req.userId,
+      subject,
+      message: replyMessage,
+      recipient: contact.email,
+      sender: INBOXES.support,
+      status: "PENDING",
+    },
+  });
+
+  let delivery;
+
+  // Send the reply through Resend.
+  try {
+    delivery = await sendContactReplyEmail({
+      to: contact.email,
+      name: contact.name,
+      subject,
+      message: replyMessage,
+      originalMessage: contact.message,
+      reference: contact.id,
+    });
+  } catch (error) {
+    console.error("Support reply email error:", {
+      replyId: reply.id,
+      contactMessageId: contact.id,
+      message: error.message,
+    });
+
+    // Conservatively treat provider errors as uncertain.
+    // A timeout does not prove that the email was not sent.
+    await prisma.contactMessageReply
+      .update({
+        where: { id: reply.id },
+        data: {
+          status: "UNKNOWN",
+          failureReason: "Email provider acceptance could not be confirmed.",
+        },
+      })
+      .catch((dbError) => {
+        console.error("Failed to update reply status:", dbError.message);
+      });
+
+    throw new AppError(
+      502,
+      "Email delivery could not be confirmed. Check your Resend logs before retrying.",
+    );
+  }
+
+  // Record the accepted email separately so that a failure
+  // to resolve the contact cannot undo its recorded status.
+  let savedReply;
+
+  try {
+    savedReply = await prisma.contactMessageReply.update({
+      where: { id: reply.id },
+      data: {
+        status: "SENT",
+        providerMessageId: delivery.messageId,
+        sentAt: new Date(),
+        failureReason: null,
+      },
+      include: {
+        admin: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Email accepted but reply update failed:", {
+      replyId: reply.id,
+      providerMessageId: delivery.messageId,
+      message: error.message,
+    });
+
+    return res.status(202).json({
+      success: true,
+      message:
+        "Email accepted by the provider, but reply history could not be updated. Do not resend.",
+      providerMessageId: delivery.messageId,
+      warning: true,
+    });
+  }
+
+  let resolved = false;
+
+  try {
+    await prisma.$transaction(async (db) => {
+      if (shouldResolve) {
+        const updated = await db.contactMessage.updateMany({
+          where: {
+            id: contact.id,
+            status: "NEW",
+          },
+          data: {
+            status: "RESOLVED",
+            resolvedAt: new Date(),
+            resolvedById: req.userId,
+          },
+        });
+
+        resolved = updated.count > 0;
+      }
+
+      await writeAudit(db, {
+        adminId: req.userId,
+        action: "message.replied",
+        targetType: "message",
+        targetId: contact.id,
+        details: {
+          replyId: reply.id,
+          providerMessageId: delivery.messageId,
+          resolved,
+        },
+      });
+    });
+  } catch (error) {
+    console.error("Reply sent but follow-up update failed:", error.message);
+
+    return res.status(202).json({
+      success: true,
+      message: "Reply sent, but the resolution or audit update failed.",
+      reply: savedReply,
+      warning: true,
+    });
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: resolved
+      ? "Reply sent and message marked as resolved."
+      : "Reply sent successfully.",
+    reply: savedReply,
+    resolved,
+  });
+}
+
+// ==================================================
+// SEND ADMINISTRATIVE EMAIL TO USER
+// ==================================================
+
+async function sendUserEmail(req, res) {
+  const id = getUuid(req.params.id, "User id");
+
+  assertObject(req.body);
+
+  assertAllowedKeys(req.body, ["subject", "message"]);
+
+  const subject = requiredString(req.body.subject, "Subject", 200).replace(
+    /[\r\n]+/g,
+    " ",
+  );
+
+  const message = requiredString(req.body.message, "Message", 10000);
+
+  // Retrieve the recipient directly from the database.
+  const user = await prisma.user.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+    },
+  });
+
+  if (!user) {
+    throw new AppError(404, "User not found.");
+  }
+
+  if (!user.email) {
+    throw new AppError(400, "This user does not have an email address.");
+  }
+
+  // Record the email attempt before contacting Resend.
+  const email = await prisma.adminUserEmail.create({
+    data: {
+      userId: user.id,
+      adminId: req.userId,
+      sender: INBOXES.info,
+      recipient: user.email,
+      subject,
+      message,
+      status: "PENDING",
+    },
+  });
+
+  let delivery;
+
+  try {
+    delivery = await sendAdminUserEmail({
+      to: user.email,
+      name: user.name,
+      subject,
+      message,
+    });
+
+    if (!delivery?.messageId) {
+      throw new Error("Email provider did not return a message ID.");
+    }
+  } catch (error) {
+    console.error("Admin email send failed:", {
+      emailId: email.id,
+      userId: user.id,
+      message: error.message,
+    });
+
+    // A provider or network error does not always
+    // prove that the email was not accepted.
+    await prisma.adminUserEmail
+      .update({
+        where: { id: email.id },
+        data: {
+          status: "UNKNOWN",
+          failureReason: "Email provider acceptance could not be confirmed.",
+        },
+      })
+      .catch((updateError) => {
+        console.error("Unable to update email status:", updateError.message);
+      });
+
+    throw new AppError(
+      502,
+      "Email delivery could not be confirmed. Check Resend before retrying.",
+    );
+  }
+
+  let savedEmail;
+
+  try {
+    savedEmail = await prisma.adminUserEmail.update({
+      where: { id: email.id },
+      data: {
+        status: "SENT",
+        providerMessageId: delivery.messageId,
+        sentAt: new Date(),
+        failureReason: null,
+      },
+      include: {
+        admin: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Email accepted but history update failed:", {
+      emailId: email.id,
+      providerMessageId: delivery.messageId,
+      message: error.message,
+    });
+
+    return res.status(202).json({
+      success: true,
+      warning: true,
+      message:
+        "Email accepted by the provider, but history could not be updated. Do not resend.",
+      providerMessageId: delivery.messageId,
+    });
+  }
+
+  // Write an administrator audit record.
+  try {
+    await writeAudit(prisma, {
+      adminId: req.userId,
+      action: "user.email_sent",
+      targetType: "user",
+      targetId: user.id,
+      details: {
+        emailId: savedEmail.id,
+        providerMessageId: delivery.messageId,
+      },
+    });
+  } catch (error) {
+    console.error("Admin email audit failed:", error.message);
+
+    return res.status(202).json({
+      success: true,
+      warning: true,
+      message: "Email sent, but the audit record could not be created.",
+      email: savedEmail,
+    });
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: `Email sent to ${user.email}.`,
+    email: savedEmail,
+  });
+}
+
+// ==================================================
+// GET USER EMAIL HISTORY
+// ==================================================
+
+async function getUserEmails(req, res) {
+  const id = getUuid(req.params.id, "User id");
+
+  const user = await prisma.user.findUnique({
+    where: { id },
+    select: {
+      id: true,
+    },
+  });
+
+  if (!user) {
+    throw new AppError(404, "User not found.");
+  }
+
+  const emails = await prisma.adminUserEmail.findMany({
+    where: {
+      userId: id,
+    },
+    orderBy: {
+      createdAt: "desc",
+    },
+    take: 50,
+    select: {
+      id: true,
+      sender: true,
+      recipient: true,
+      subject: true,
+      message: true,
+      status: true,
+      failureReason: true,
+      providerMessageId: true,
+      createdAt: true,
+      sentAt: true,
+
+      admin: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    },
+  });
+
+  return res.json({
+    success: true,
+    emails,
+  });
+}
+
 module.exports = {
   getStats,
   listUsers,
@@ -1105,4 +1541,7 @@ module.exports = {
   listBlockedTitles,
   createBlockedTitle,
   deleteBlockedTitle,
+  replyToMessage,
+  sendUserEmail,
+  getUserEmails,
 };

@@ -59,13 +59,26 @@ enum WatchRoomRole {
   GUEST
 }
 
+enum ContactReplyStatus {
+  PENDING
+  SENT
+  FAILED
+  UNKNOWN
+}
+
+enum AdminEmailStatus {
+  PENDING
+  SENT
+  UNKNOWN
+}
+
 model User {
   id           String  @id @default(uuid())
   email        String  @unique
   passwordHash String?
   name         String?
 
-  avatarUrl String?  @default("https://user63482.na.imgto.link/public/20261129/3d8c5d3ad03d838a08e0bc67-cat.avif")
+  avatarUrl String? @default("https://user63482.na.imgto.link/public/20261129/3d8c5d3ad03d838a08e0bc67-cat.avif")
 
   phoneNumber String?
 
@@ -100,6 +113,12 @@ model User {
   watchRoomMembers  WatchRoomMember[]
   watchRoomMessages WatchRoomMessage[]
 
+  contactMessageReplies ContactMessageReply[] @relation("ContactMessageReplyAuthor")
+
+  receivedAdminEmails AdminUserEmail[] @relation("AdminEmailRecipient")
+
+  sentAdminEmails AdminUserEmail[] @relation("AdminEmailSender")
+
   @@index([createdAt])
   @@index([subscriptionExpiresAt])
 }
@@ -132,8 +151,33 @@ model ContactMessage {
   resolvedById String?
   resolvedBy   User?         @relation("MessageResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
 
+  replies ContactMessageReply[]
+
   @@index([status, createdAt])
   @@index([resolvedById])
+}
+
+model ContactMessageReply {
+  id                String             @id @default(uuid())
+  contactMessageId  String
+  adminId           String?
+  subject           String
+  message           String             @db.Text
+  recipient         String
+  sender            String
+  providerMessageId String?
+  status            ContactReplyStatus @default(PENDING)
+  failureReason     String?
+  createdAt         DateTime           @default(now())
+  sentAt            DateTime?
+
+  contactMessage ContactMessage @relation(fields: [contactMessageId], references: [id], onDelete: Cascade)
+
+  admin User? @relation("ContactMessageReplyAuthor", fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([contactMessageId, createdAt])
+  @@index([adminId])
+  @@index([status])
 }
 
 model BlockedTitle {
@@ -383,4 +427,32 @@ model WatchRoomMessage {
   createdAt DateTime @default(now())
 
   @@index([roomId, createdAt])
+}
+
+model AdminUserEmail {
+  id String @id @default(uuid())
+
+  userId  String?
+  adminId String?
+
+  sender    String
+  recipient String
+
+  subject String
+  message String @db.Text
+
+  status AdminEmailStatus @default(PENDING)
+
+  providerMessageId String?
+  failureReason     String?
+
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+
+  user  User? @relation("AdminEmailRecipient", fields: [userId], references: [id], onDelete: SetNull)
+  admin User? @relation("AdminEmailSender", fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([adminId, createdAt])
+  @@index([status, createdAt])
 }
