@@ -9,6 +9,7 @@ const {
 } = require("../utils/subscription");
 const { sendPaymentReceiptEmail } = require("../utils/email");
 const { earnCommissionForPayment } = require("../utils/earnCommision");
+const { normalizeKenyanPhone } = require("../utils/phone");
 
 const CURRENCY = "KES";
 
@@ -55,15 +56,6 @@ function generatePassword() {
   );
   return { password, timestamp };
 }
-
-function formatPhone(phone) {
-  let p = phone.toString().replace(/\D/g, "");
-  if (p.startsWith("0")) p = "254" + p.slice(1);
-  if (p.startsWith("7") || p.startsWith("1")) p = "254" + p;
-  if (p.startsWith("+")) p = p.slice(1);
-  return p;
-}
-
 /**
  * POST /api/payments/initialize
  * Body: { plan?: "weekly" | "monthly", phone: "07XXXXXXXX" }
@@ -83,8 +75,16 @@ async function initialize(req, res) {
     throw new AppError(400, "Phone number is required for M-Pesa payment.");
   }
 
+  const formattedPhone = normalizeKenyanPhone(phone);
+
+  if (!formattedPhone) {
+    throw new AppError(
+      400,
+      "Enter a valid M-Pesa number starting with 07 or 01.",
+    );
+  }
+
   const plan = getPlan(planId);
-  const formattedPhone = formatPhone(phone);
 
   const reference = `mw_${user.id}_${Date.now()}_${crypto
     .randomBytes(4)

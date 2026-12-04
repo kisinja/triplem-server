@@ -108,6 +108,5 @@ app.use(errorHandler);
 
 httpServer.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
-
   console.log("Socket.IO server initialized.");
 });
