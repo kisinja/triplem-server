@@ -236,7 +236,7 @@ async function getMe(req, res, next) {
       subscription: {
         active,
         expiresAt: user.subscriptionExpiresAt,
-        admin: true,
+        admin: user.role === "ADMIN",
       },
     });
   } catch (err) {
