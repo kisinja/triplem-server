@@ -201,6 +201,20 @@ const getTvDetails = async (req, res, next) => {
       year: data.first_air_date ? data.first_air_date.slice(0, 4) : null,
       numberOfSeasons: data.number_of_seasons,
       numberOfEpisodes: data.number_of_episodes,
+      seasons: (data.seasons || [])
+        .filter((season) => season.season_number > 0)
+        .map((season) => ({
+          id: season.id,
+          seasonNumber: season.season_number,
+          name: season.name,
+          episodeCount: season.episode_count,
+          overview: season.overview || null,
+          airDate: season.air_date || null,
+          poster: season.poster_path
+            ? `${TMDB_IMG}/w342${season.poster_path}`
+            : null,
+        }))
+        .sort((a, b) => a.seasonNumber - b.seasonNumber),
       voteAverage: data.vote_average,
       voteCount: data.vote_count,
       popularity: data.popularity,
@@ -220,4 +234,100 @@ const getTvDetails = async (req, res, next) => {
   }
 };
 
-module.exports = { getMovieDetails, getTvDetails };
+/**
+ * GET /api/details/tv/:tmdbId/season/:seasonNumber
+ */
+const getSeasonDetails = async (req, res, next) => {
+  try {
+    const { tmdbId, seasonNumber } = req.params;
+
+    const seriesId = Number(tmdbId);
+    const season = Number(seasonNumber);
+
+    if (!/^[1-9]\d*$/.test(tmdbId) || !Number.isSafeInteger(seriesId)) {
+      throw new AppError(400, "Invalid TV series identifier.");
+    }
+
+    if (!/^[1-9]\d*$/.test(seasonNumber) || !Number.isSafeInteger(season)) {
+      throw new AppError(400, "Invalid season number.");
+    }
+
+    // Preserve admin blocked-title restrictions.
+    if (await isTitleBlocked("tv", seriesId)) {
+      throw new AppError(404, "This title is not available.");
+    }
+
+    const { data } = await axios.get(
+      `${TMDB_BASE}/tv/${seriesId}/season/${season}`,
+      {
+        params: {
+          api_key: process.env.TMDB_API_KEY,
+          language: "en-US",
+        },
+        timeout: 10000,
+      },
+    );
+
+    const episodes = (data.episodes || [])
+      .filter(
+        (episode) =>
+          Number.isInteger(episode.episode_number) &&
+          episode.episode_number > 0 &&
+          episode.season_number === season,
+      )
+      .map((episode) => ({
+        id: episode.id,
+
+        seasonNumber: episode.season_number,
+
+        episodeNumber: episode.episode_number,
+
+        name: episode.name || `Episode ${episode.episode_number}`,
+
+        overview: episode.overview || null,
+
+        runtime: episode.runtime ?? null,
+
+        airDate: episode.air_date || null,
+
+        voteAverage: episode.vote_average ?? null,
+
+        still: episode.still_path
+          ? `${TMDB_IMG}/w500${episode.still_path}`
+          : null,
+      }))
+      .sort((a, b) => a.episodeNumber - b.episodeNumber);
+
+    return res.json({
+      success: true,
+
+      tmdbId: seriesId,
+
+      season: {
+        id: data.id,
+
+        seasonNumber: data.season_number,
+
+        name: data.name || `Season ${season}`,
+
+        overview: data.overview || null,
+
+        airDate: data.air_date || null,
+
+        poster: data.poster_path ? `${TMDB_IMG}/w342${data.poster_path}` : null,
+
+        episodeCount: episodes.length,
+
+        episodes,
+      },
+    });
+  } catch (error) {
+    if (error.response?.status === 404) {
+      return next(new AppError(404, "Season not found."));
+    }
+
+    return next(error);
+  }
+};
+
+module.exports = { getMovieDetails, getTvDetails, getSeasonDetails };
