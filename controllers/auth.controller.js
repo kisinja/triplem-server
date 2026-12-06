@@ -181,23 +181,83 @@ async function register(req, res) {
 
 async function login(req, res) {
   const { email, password } = validateCredentials(req.body);
+
   const jwtSecret = getJwtSecret();
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const invalidCredentials = () =>
+    new AppError(401, "Email or password is incorrect.");
 
-  if (
-    !user ||
-    !user.passwordHash ||
-    !(await bcrypt.compare(password, user.passwordHash))
-  ) {
-    throw new AppError(401, "Email or password is incorrect.");
+  // Prevent authentication responses from being cached.
+  res.set("Cache-Control", "no-store");
+
+  // Find the account using its normalized email.
+  const user = await prisma.user.findUnique({
+    where: { email },
+  });
+
+  // ============================================
+  // ACCOUNT NOT FOUND
+  // ============================================
+
+  if (!user) {
+    console.warn("[AUTH:LOGIN_FAILED]", {
+      reason: "USER_NOT_FOUND",
+      timestamp: new Date().toISOString(),
+    });
+
+    throw invalidCredentials();
   }
 
-  res.json({
+  // ============================================
+  // PASSWORD HASH MISSING
+  // ============================================
+
+  if (typeof user.passwordHash !== "string" || !user.passwordHash) {
+    console.warn("[AUTH:LOGIN_FAILED]", {
+      reason: "PASSWORD_HASH_MISSING",
+      userId: user.id,
+      timestamp: new Date().toISOString(),
+    });
+
+    throw invalidCredentials();
+  }
+
+  // ============================================
+  // PASSWORD VERIFICATION
+  // ============================================
+
+  const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
+
+  if (!isPasswordValid) {
+    console.warn("[AUTH:LOGIN_FAILED]", {
+      reason: "PASSWORD_MISMATCH",
+      userId: user.id,
+      timestamp: new Date().toISOString(),
+    });
+
+    throw invalidCredentials();
+  }
+
+  // ============================================
+  // TOKEN GENERATION
+  // ============================================
+
+  const token = createToken(user, jwtSecret);
+
+  // ============================================
+  // SUCCESSFUL AUTHENTICATION
+  // ============================================
+
+  console.info("[AUTH:LOGIN_SUCCESS]", {
+    userId: user.id,
+    timestamp: new Date().toISOString(),
+  });
+
+  return res.status(200).json({
     success: true,
     message: "You are now signed in.",
     user: toPublicUser(user),
-    token: createToken(user, jwtSecret),
+    token,
   });
 }
 
