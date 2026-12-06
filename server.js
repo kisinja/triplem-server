@@ -20,6 +20,7 @@ const adminRoutes = require("./routes/admin.routes");
 const promoterRoutes = require("./routes/promoter.routes");
 const libraryRoutes = require("./routes/library.routes");
 const watchRoomRoutes = require("./routes/watchRoom.routes");
+const playbackRoutes = require("./routes/playback.route");
 
 const { requireAuth } = require("./middleware/auth");
 const { requireAdmin } = require("./middleware/admin");
@@ -63,6 +64,7 @@ app.use("/api/public", publicRoutes);
 app.use("/api", detailsRoutes);
 app.use("/api", meRoute);
 app.use("/api/", playerRoutes);
+app.use("/api/playback", playbackRoutes);
 app.use("/api/feed", feedRoutes);
 app.use("/api/promoter", promoterRoutes);
 app.use("/api/library", libraryRoutes);
