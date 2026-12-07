@@ -2,7 +2,9 @@ const axios = require("axios");
 const { AppError } = require("../middleware/error-handler");
 const { isTitleBlocked } = require("../utils/blocked-titles");
 
-const VIDAPI_BASE = "https://vaplayer.ru";
+const VIDAPI_BASE = (
+  process.env.VIDAPI_BASE_URL || "https://vaplayer.ru"
+).replace(/\/+$/, "");
 
 const isId = (v) => /^\d+$/.test(String(v));
 const toPos = (v) => {
@@ -13,7 +15,13 @@ const toPos = (v) => {
 /**
  * Build VidAPI embed URL with optional customization
  */
-function buildVidapiEmbed(type, id, season = null, episode = null, options = {}) {
+function buildVidapiEmbed(
+  type,
+  id,
+  season = null,
+  episode = null,
+  options = {},
+) {
   let path;
 
   if (type === "tv" && season && episode) {
@@ -60,7 +68,7 @@ const getMoviePlayer = async (req, res, next) => {
           api_key: process.env.TMDB_API_KEY,
           language: "en-US",
         },
-      }
+      },
     );
 
     // Optional player customization from query params
@@ -111,7 +119,7 @@ const getTvPlayer = async (req, res, next) => {
   try {
     const { tmdbId } = req.params;
     const season = toPos(req.query.season);
-const episode = toPos(req.query.episode);
+    const episode = toPos(req.query.episode);
 
     if (!isId(tmdbId)) throw new AppError(400, "tmdbId must be a number.");
     if (await isTitleBlocked("tv", tmdbId)) {
@@ -126,7 +134,7 @@ const episode = toPos(req.query.episode);
           api_key: process.env.TMDB_API_KEY,
           language: "en-US",
         },
-      }
+      },
     );
 
     const options = {
@@ -157,7 +165,10 @@ const episode = toPos(req.query.episode);
         voteAverage: details.vote_average,
         seasons: (details.seasons || [])
           .filter((s) => s.season_number > 0)
-          .map((s) => ({ seasonNumber: s.season_number, episodeCount: s.episode_count })),
+          .map((s) => ({
+            seasonNumber: s.season_number,
+            episodeCount: s.episode_count,
+          })),
       },
       requested: {
         season,
