@@ -47,7 +47,7 @@ const DETAIL_CONCURRENCY = 4;
 const TMDB_METADATA_TTL = 60 * 60 * 1000;
 
 // Increment when changing prompts or AI behaviour.
-const PIPELINE_VERSION = "v2";
+const PIPELINE_VERSION = "v3";
 
 // ==============================================
 // GENERAL HELPERS
@@ -566,11 +566,16 @@ async function retrieveDiscovery(plan, blockedTitles) {
 async function retrievePerson(plan, blockedTitles) {
   const person = await resolvePerson(plan.personName);
 
+  const debug = process.env.NODE_ENV !== "production";
+
+  if (debug) {
+    console.log("[AI_SEARCH:RESOLVED_PERSON]", person);
+  }
+
   if (!person) {
     return {
       candidates: [],
       reference: null,
-
       message:
         "I couldn't identify that person uniquely. Try including their full name.",
     };
@@ -582,11 +587,38 @@ async function retrievePerson(plan, blockedTitles) {
     sort: plan.sort,
   });
 
-  const candidates = await verifyCandidates(
-    [...credits.cast, ...credits.crew],
-    plan,
-    blockedTitles,
-  );
+  const cast = Array.isArray(credits.cast) ? credits.cast : [];
+
+  const crew = Array.isArray(credits.crew) ? credits.crew : [];
+
+  const allCredits = plan.personRole === "cast" ? cast : crew;
+
+  if (debug) {
+    console.log("[AI_SEARCH:PERSON_CREDITS]", {
+      cast: cast.length,
+      crew: crew.length,
+      selectedCredits: allCredits.length,
+    });
+
+    console.table(
+      allCredits.slice(0, 10).map((item) => ({
+        title: item.title,
+        type: item.type,
+        year: item.year,
+        genreIds: item.genreIds?.join(","),
+        rating: item.voteAverage,
+      })),
+    );
+  }
+
+  const candidates = await verifyCandidates(allCredits, plan, blockedTitles);
+
+  if (debug) {
+    console.log("[AI_SEARCH:VERIFIED_CANDIDATES]", {
+      count: candidates.length,
+      titles: candidates.map((item) => item.title),
+    });
+  }
 
   return {
     candidates,
@@ -834,6 +866,19 @@ function applyRequestedSort(items, sort) {
 
 async function searchWithAI(request, userId) {
   const plan = await interpretRequest(request, userId);
+
+  if (process.env.NODE_ENV !== "production") {
+    console.log("[AI_SEARCH:INTENT]", {
+      mode: plan.mode,
+      type: plan.type,
+      personName: plan.personName,
+      personRole: plan.personRole,
+      movieGenreIds: plan.movieGenreIds,
+      tvGenreIds: plan.tvGenreIds,
+      yearFrom: plan.yearFrom,
+      yearTo: plan.yearTo,
+    });
+  }
 
   if (plan.mode === "unsupported") {
     return createResponse({

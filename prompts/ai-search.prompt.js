@@ -34,12 +34,7 @@ function arraySchema(items) {
 // ==============================================
 
 const SEARCH_INTENT_SCHEMA = objectSchema({
-  mode: enumSchema([
-    "discover",
-    "person",
-    "similar",
-    "unsupported",
-  ]),
+  mode: enumSchema(["discover", "person", "similar", "unsupported"]),
 
   type: enumSchema(["all", "movie", "tv"]),
 
@@ -68,20 +63,11 @@ const SEARCH_INTENT_SCHEMA = objectSchema({
 
   personName: stringSchema,
 
-  personRole: enumSchema([
-    "cast",
-    "director",
-    "writer",
-    "crew",
-  ]),
+  personRole: enumSchema(["cast", "director", "writer", "crew"]),
 
   referenceTitle: stringSchema,
 
-  referenceType: enumSchema([
-    "all",
-    "movie",
-    "tv",
-  ]),
+  referenceType: enumSchema(["all", "movie", "tv"]),
 
   referenceYear: integerSchema,
 
@@ -186,6 +172,45 @@ RULES:
 
 25. When requestedType is "movie" or "tv", respect
     that explicit application selection.
+
+  
+PERSON-BASED SEARCH RULES:
+
+- When the user mentions an actor, actress, director,
+  writer or other filmmaker as a required participant,
+  always use mode="person".
+
+- Phrases such as "starring", "featuring", "acted by",
+  "with [actor name]" and "movies of [actor name]"
+  should use personRole="cast".
+
+- Phrases such as "directed by" should use
+  personRole="director".
+
+- Preserve additional genre, country, rating, runtime
+  and release-year constraints in person mode.
+
+- "Released after 2015" means yearFrom=2016.
+
+- "Released since 2015" means yearFrom=2015.
+
+- When the user explicitly requests movies,
+  set type="movie" unless the application has supplied
+  a conflicting explicit media type.
+
+EXAMPLE:
+
+Query: Find action movies starring Jason Statham
+released after 2015.
+
+Expected interpretation:
+mode="person"
+type="movie"
+personName="Jason Statham"
+personRole="cast"
+movieGenreIds=[28]
+tvGenreIds=[]
+yearFrom=2016
 
 Return only the required JSON structure.
 `;
