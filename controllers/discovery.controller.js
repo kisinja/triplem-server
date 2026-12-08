@@ -1,7 +1,7 @@
 const {
   getGenres: fetchGenres,
   getLanguages: fetchLanguages,
-  getCountries: fetchCountires,
+  getCountries: fetchCountries,
   discoverContent,
 } = require("../services/discovery.service");
 
