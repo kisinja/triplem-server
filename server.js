@@ -11,6 +11,7 @@ const playerRoutes = require("./routes/player.route");
 const authRoutes = require("./routes/auth.routes");
 const paymentRoutes = require("./routes/payment.routes");
 const searchRoutes = require("./routes/search.routes");
+const discoveryRoutes = require("./routes/discovery.routes");
 const meRoute = require("./routes/me.routes");
 const feedRoutes = require("./routes/feed.route");
 const detailsRoutes = require("./routes/details.routes");
@@ -21,6 +22,7 @@ const promoterRoutes = require("./routes/promoter.routes");
 const libraryRoutes = require("./routes/library.routes");
 const watchRoomRoutes = require("./routes/watchRoom.routes");
 const playbackRoutes = require("./routes/playback.route");
+const peopleRoutes = require("./routes/people.routes");
 
 const { requireAuth } = require("./middleware/auth");
 const { requireAdmin } = require("./middleware/admin");
@@ -60,6 +62,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/search", searchRoutes);
+app.use("/api", discoveryRoutes);
+app.use("/api/people", peopleRoutes);
 app.use("/api/public", publicRoutes);
 app.use("/api", detailsRoutes);
 app.use("/api", meRoute);
@@ -90,6 +94,13 @@ app.get("/", (_req, res) => {
         unified: "GET /api/search?q=Invincible&type=all|movie|tv&limit=10",
         movies: "GET /api/search/movies?q=Avengers&limit=10",
         tv: "GET /api/search/tv?q=Invincible&limit=10",
+      },
+      discovery: {
+        genres: "GET /api/genres?type=all",
+
+        languages: "GET /api/discover/languages",
+
+        discover: "GET /api/discover?type=movie&genres=28&minRating=7&page=1",
       },
       player: {
         movie: "GET /api/movie/:tmdbId",

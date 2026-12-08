@@ -1,203 +1,300 @@
-const axios = require("axios");
-const { AppError } = require("../middleware/error-handler");
+const {
+  searchMovies: fetchMovies,
+  searchTv: fetchTv,
+  searchPeople: fetchPeople,
+} = require("../services/tmdb.service");
+
+const {
+  normalizeMovie,
+  normalizeTv,
+  normalizePerson,
+  deduplicateResults,
+} = require("../utils/normalize-catalogue");
+
+const {
+  validateSearchParams,
+  MAX_PAGE,
+} = require("../validators/search.validator");
+
 const { getBlockedTitleSet } = require("../utils/blocked-titles");
 
-/**
- * Map a TMDB movie result to a clean response object
- */
-function mapMovie(item) {
+// ==============================================
+// SEARCH SOURCES
+// ==============================================
+
+const SEARCH_SOURCES = {
+  movie: {
+    fetch: fetchMovies,
+    normalize: normalizeMovie,
+  },
+
+  tv: {
+    fetch: fetchTv,
+    normalize: normalizeTv,
+  },
+
+  person: {
+    fetch: fetchPeople,
+    normalize: normalizePerson,
+  },
+};
+
+// ==============================================
+// PAGINATION HELPERS
+// ==============================================
+
+function getPagination(data, requestedPage) {
+  const totalPages = Number.isInteger(data?.total_pages)
+    ? Math.min(Math.max(data.total_pages, 0), MAX_PAGE)
+    : 0;
+
   return {
-    type: "movie",
-    tmdbId: item.id,
-    title: item.title,
-    originalTitle: item.original_title,
-    releaseDate: item.release_date || null,
-    year: item.release_date ? item.release_date.slice(0, 4) : null,
-    overview: item.overview,
-    poster: item.poster_path
-      ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
-      : null,
-    backdrop: item.backdrop_path
-      ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}`
-      : null,
-    voteAverage: item.vote_average,
-    popularity: item.popularity,
+    page: requestedPage,
+    totalPages,
+
+    // Upstream count before blocked-title filtering.
+    upstreamTotalResults: Number.isInteger(data?.total_results)
+      ? Math.max(data.total_results, 0)
+      : 0,
+
+    hasNextPage: requestedPage < totalPages,
   };
 }
 
-/**
- * Map a TMDB TV result to a clean response object
- */
-function mapTv(item) {
+// ==============================================
+// BLOCKED TITLE FILTERING
+// ==============================================
+
+function isAllowedTitle(item, blockedTitles) {
+  if (!item) {
+    return false;
+  }
+
+  return !blockedTitles.has(`${item.type}:${item.tmdbId}`);
+}
+
+function filterBlockedResults(items, blockedTitles) {
+  return items
+    .filter(Boolean)
+    .map((item) => {
+      if (item.type === "person") {
+        // Prevent blocked titles from appearing
+        // inside a person's known-for results.
+        return {
+          ...item,
+          knownFor: (item.knownFor || []).filter((title) =>
+            isAllowedTitle(title, blockedTitles),
+          ),
+        };
+      }
+
+      return isAllowedTitle(item, blockedTitles) ? item : null;
+    })
+    .filter(Boolean);
+}
+
+// ==============================================
+// FETCH AND NORMALIZE A SEARCH SOURCE
+// ==============================================
+
+async function fetchSearchSource(type, query, page) {
+  const source = SEARCH_SOURCES[type];
+
+  const data = await source.fetch(query, { page });
+
+  const rawResults = Array.isArray(data?.results) ? data.results : [];
+
+  const results = rawResults
+    .map((item) => source.normalize(item))
+    .filter(Boolean);
+
   return {
-    type: "tv",
-    tmdbId: item.id,
-    title: item.name,
-    originalTitle: item.original_name,
-    firstAirDate: item.first_air_date || null,
-    year: item.first_air_date ? item.first_air_date.slice(0, 4) : null,
-    overview: item.overview,
-    poster: item.poster_path
-      ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
-      : null,
-    backdrop: item.backdrop_path
-      ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}`
-      : null,
-    voteAverage: item.vote_average,
-    popularity: item.popularity,
+    type,
+    results,
+    pagination: getPagination(data, page),
   };
 }
 
-/**
- * GET /api/search?q=Invincible&type=all|movie|tv&limit=10
- * Unified search – returns movies, TV shows, or both
- */
+// ==============================================
+// DETERMINE SEARCH TYPES
+// ==============================================
+
+function getRequestedSources(type, includePeople) {
+  if (type !== "all") {
+    return [type];
+  }
+
+  return includePeople ? ["movie", "tv", "person"] : ["movie", "tv"];
+}
+
+// ==============================================
+// EXECUTE SEARCH
+// ==============================================
+
+async function executeSearch(req, res, forcedType = null) {
+  const { query, type, limit, page, includePeople } = validateSearchParams(
+    req.query,
+    forcedType,
+  );
+
+  const requestedSources = getRequestedSources(type, includePeople);
+
+  // Fetch independent TMDB endpoints concurrently.
+  const [sources, blockedTitles] = await Promise.all([
+    Promise.all(
+      requestedSources.map((sourceType) =>
+        fetchSearchSource(sourceType, query, page),
+      ),
+    ),
+
+    getBlockedTitleSet(),
+  ]);
+
+  // ============================================
+  // FILTER RESULTS
+  // ============================================
+
+  const filteredSources = sources.map((source) => ({
+    ...source,
+
+    results: deduplicateResults(
+      filterBlockedResults(source.results, blockedTitles),
+    ).slice(0, limit),
+  }));
+
+  // ============================================
+  // COMBINE RESULTS
+  // ============================================
+
+  let results = [];
+  let people = [];
+
+  for (const source of filteredSources) {
+    if (source.type === "person") {
+      people = source.results;
+
+      // Explicit people search.
+      if (type === "person") {
+        results.push(...source.results);
+      }
+
+      continue;
+    }
+
+    results.push(...source.results);
+  }
+
+  results = deduplicateResults(results);
+
+  // Preserve popularity sorting on the existing
+  // unified endpoint and TMDB ordering on the
+  // dedicated movie/TV endpoints.
+  if (!forcedType && type !== "person") {
+    results.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+  }
+
+  // ============================================
+  // PAGINATION
+  // ============================================
+
+  const sourcePagination = Object.fromEntries(
+    sources.map((source) => [source.type, source.pagination]),
+  );
+
+  const totalPages = Math.max(
+    0,
+    ...sources.map((source) => source.pagination.totalPages),
+  );
+
+  const pagination = {
+    page,
+    totalPages,
+
+    hasNextPage: sources.some((source) => source.pagination.hasNextPage),
+
+    sources: sourcePagination,
+  };
+
+  // ============================================
+  // RESPONSE
+  // ============================================
+
+  const response = {
+    success: true,
+
+    query,
+    type,
+    count: results.length,
+
+    results,
+    pagination,
+  };
+
+  // Keep people separate from legacy movie/TV
+  // results to avoid breaking existing clients.
+  if (type === "all" && includePeople) {
+    response.people = people;
+    response.peopleCount = people.length;
+  }
+
+  return res.json(response);
+}
+
+// ==============================================
+// UNIFIED SEARCH
+// ==============================================
+
 const search = async (req, res, next) => {
   try {
-    const query = req.query.q || req.query.query;
-    if (!query) {
-      throw new AppError('Missing query parameter "q"', 400);
-    }
-
-    const type = (req.query.type || "all").toLowerCase(); // all | movie | tv
-    const limit = Math.min(parseInt(req.query.limit, 10) || 10, 20);
-
-    let results = [];
-
-    if (type === "movie" || type === "all") {
-      const { data } = await axios.get(
-        "https://api.themoviedb.org/3/search/movie",
-        {
-          params: {
-            api_key: process.env.TMDB_API_KEY,
-            query,
-            include_adult: false,
-            language: "en-US",
-            page: 1,
-          },
-        },
-      );
-      results = results.concat(
-        (data.results || []).slice(0, limit).map(mapMovie),
-      );
-    }
-
-    if (type === "tv" || type === "all") {
-      const { data } = await axios.get(
-        "https://api.themoviedb.org/3/search/tv",
-        {
-          params: {
-            api_key: process.env.TMDB_API_KEY,
-            query,
-            include_adult: false,
-            language: "en-US",
-            page: 1,
-          },
-        },
-      );
-      results = results.concat((data.results || []).slice(0, limit).map(mapTv));
-    }
-
-    const blockedTitles = await getBlockedTitleSet();
-    results = results.filter(
-      (item) => !blockedTitles.has(`${item.type}:${item.tmdbId}`),
-    );
-
-    // Highest popularity first
-    results.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
-
-    res.json({
-      success: true,
-      query,
-      count: results.length,
-      results,
-    });
-  } catch (err) {
-    next(err);
+    await executeSearch(req, res);
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * GET /api/search/movies?q=Avengers&limit=10
- * Movies only
- */
+// ==============================================
+// MOVIES ONLY
+// ==============================================
+
 const searchMovies = async (req, res, next) => {
   try {
-    const query = req.query.q || req.query.query;
-    if (!query) {
-      throw new AppError('Missing query parameter "q"', 400);
-    }
-
-    const limit = Math.min(parseInt(req.query.limit, 10) || 10, 20);
-
-    const { data } = await axios.get(
-      "https://api.themoviedb.org/3/search/movie",
-      {
-        params: {
-          api_key: process.env.TMDB_API_KEY,
-          query,
-          include_adult: false,
-          language: "en-US",
-          page: 1,
-        },
-      },
-    );
-
-    const blockedTitles = await getBlockedTitleSet();
-    const results = (data.results || [])
-      .slice(0, limit)
-      .map(mapMovie)
-      .filter((item) => !blockedTitles.has(`movie:${item.tmdbId}`));
-
-    res.json({
-      success: true,
-      query,
-      count: results.length,
-      results,
-    });
-  } catch (err) {
-    next(err);
+    await executeSearch(req, res, "movie");
+  } catch (error) {
+    next(error);
   }
 };
 
-/**
- * GET /api/search/tv?q=Invincible&limit=10
- * TV shows only
- */
+// ==============================================
+// TV SHOWS ONLY
+// ==============================================
+
 const searchTv = async (req, res, next) => {
   try {
-    const query = req.query.q || req.query.query;
-    if (!query) {
-      throw new AppError('Missing query parameter "q"', 400);
-    }
-
-    const limit = Math.min(parseInt(req.query.limit, 10) || 10, 20);
-
-    const { data } = await axios.get("https://api.themoviedb.org/3/search/tv", {
-      params: {
-        api_key: process.env.TMDB_API_KEY,
-        query,
-        include_adult: false,
-        language: "en-US",
-        page: 1,
-      },
-    });
-
-    const blockedTitles = await getBlockedTitleSet();
-    const results = (data.results || [])
-      .slice(0, limit)
-      .map(mapTv)
-      .filter((item) => !blockedTitles.has(`tv:${item.tmdbId}`));
-
-    res.json({
-      success: true,
-      query,
-      count: results.length,
-      results,
-    });
-  } catch (err) {
-    next(err);
+    await executeSearch(req, res, "tv");
+  } catch (error) {
+    next(error);
   }
 };
 
-module.exports = { search, searchMovies, searchTv };
+// ==============================================
+// PEOPLE ONLY
+// ==============================================
+
+const searchPeople = async (req, res, next) => {
+  try {
+    await executeSearch(req, res, "person");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==============================================
+// EXPORTS
+// ==============================================
+
+module.exports = {
+  search,
+  searchMovies,
+  searchTv,
+  searchPeople,
+};

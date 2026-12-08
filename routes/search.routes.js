@@ -1,25 +1,48 @@
 const express = require("express");
+
 const { requireAuth, requireSubscription } = require("../middleware/auth");
+
 const {
   search,
   searchMovies,
   searchTv,
+  searchPeople,
 } = require("../controllers/search.controller");
+
+const {
+  getTrendingTitles,
+} = require("../controllers/search-extras.controller");
 
 const router = express.Router();
 
-// Unified search (movies + TV)
-// GET /api/search?q=Invincible
-// GET /api/search?q=Invincible&type=movie
-// GET /api/search?q=Invincible&type=tv&limit=15
+// ==============================================
+// TRENDING TITLES
+// ==============================================
+
+router.get("/trending", requireAuth, requireSubscription, getTrendingTitles);
+
+// ==============================================
+// UNIFIED SEARCH
+// ==============================================
+
 router.get("/", requireAuth, requireSubscription, search);
 
-// Movies only
-// GET /api/search/movies?q=Avengers
+// ==============================================
+// MOVIE SEARCH
+// ==============================================
+
 router.get("/movies", requireAuth, requireSubscription, searchMovies);
 
-// TV shows only
-// GET /api/search/tv?q=Invincible
+// ==============================================
+// TV SEARCH
+// ==============================================
+
 router.get("/tv", requireAuth, requireSubscription, searchTv);
+
+// ==============================================
+// PEOPLE SEARCH
+// ==============================================
+
+router.get("/people", requireAuth, requireSubscription, searchPeople);
 
 module.exports = router;
