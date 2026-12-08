@@ -23,6 +23,7 @@ const libraryRoutes = require("./routes/library.routes");
 const watchRoomRoutes = require("./routes/watchRoom.routes");
 const playbackRoutes = require("./routes/playback.route");
 const peopleRoutes = require("./routes/people.routes");
+const aiSearchRoutes = require("./routes/ai-search.routes");
 
 const { requireAuth } = require("./middleware/auth");
 const { requireAdmin } = require("./middleware/admin");
@@ -61,6 +62,7 @@ app.use(morgan("dev"));
 app.use("/api/auth", authRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/search", aiSearchRoutes);
 app.use("/api/search", searchRoutes);
 app.use("/api", discoveryRoutes);
 app.use("/api/people", peopleRoutes);

@@ -226,6 +226,23 @@ function buildDiscoveryParams(type, filters, genreIds = []) {
     params["with_runtime.lte"] = filters.maxRuntime;
   }
 
+  // ============================================
+  // INTERNAL AI KEYWORD FILTER
+  // ============================================
+
+  if (Array.isArray(filters.keywordIds) && filters.keywordIds.length > 0) {
+    const keywordIds = [
+      ...new Set(
+        filters.keywordIds.filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    ].slice(0, 3);
+
+    if (keywordIds.length > 0) {
+      // Match any of the related keywords.
+      params.with_keywords = keywordIds.join("|");
+    }
+  }
+
   return params;
 }
 
