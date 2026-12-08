@@ -6,6 +6,7 @@ const {
   getGenres,
   getLanguages,
   discover,
+  getCountries
 } = require("../controllers/discovery.controller");
 
 const router = express.Router();
@@ -32,5 +33,15 @@ router.get(
 // ==============================================
 
 router.get("/discover", requireAuth, requireSubscription, discover);
+
+// ==============================================
+// COUNTRIES
+// ==============================================
+router.get(
+  "/discover/countries",
+  requireAuth,
+  requireSubscription,
+  getCountries,
+);
 
 module.exports = router;

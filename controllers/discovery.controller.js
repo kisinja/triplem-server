@@ -1,6 +1,7 @@
 const {
   getGenres: fetchGenres,
   getLanguages: fetchLanguages,
+  getCountries: fetchCountires,
   discoverContent,
 } = require("../services/discovery.service");
 
@@ -87,6 +88,20 @@ const discover = async (req, res, next) => {
   }
 };
 
+const getCountries = async (req, res, next) => {
+  try {
+    const countries = await fetchCountries();
+
+    return res.json({
+      success: true,
+      count: countries.length,
+      countries,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // ==============================================
 // EXPORTS
 // ==============================================
@@ -94,5 +109,6 @@ const discover = async (req, res, next) => {
 module.exports = {
   getGenres,
   getLanguages,
+  getCountries,
   discover,
 };

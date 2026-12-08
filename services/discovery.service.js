@@ -207,6 +207,14 @@ function buildDiscoveryParams(type, filters, genreIds = []) {
   }
 
   // ============================================
+  // COUNTRY OF ORIGIN
+  // ============================================
+
+  if (filters.country) {
+    params.with_origin_country = filters.country;
+  }
+
+  // ============================================
   // RUNTIME
   // ============================================
 
@@ -431,12 +439,47 @@ async function discoverContent(filters) {
 }
 
 // ==============================================
+// AVAILABLE COUNTRIES
+// ==============================================
+
+async function getCountries() {
+  const data = await remember(
+    "tmdb:configuration:countries:en-US",
+    () =>
+      tmdbGet("/configuration/countries", {
+        language: DEFAULT_LANGUAGE,
+      }),
+    24 * 60 * 60 * 1000,
+  );
+
+  if (!Array.isArray(data)) {
+    return [];
+  }
+
+  return data
+    .filter(
+      (item) =>
+        typeof item?.iso_3166_1 === "string" &&
+        /^[A-Z]{2}$/.test(item.iso_3166_1),
+    )
+    .map((item) => ({
+      code: item.iso_3166_1,
+
+      name: item.english_name || item.native_name || item.iso_3166_1,
+
+      nativeName: item.native_name || null,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// ==============================================
 // EXPORTS
 // ==============================================
 
 module.exports = {
   getGenres,
   getLanguages,
+  getCountries,
   discoverContent,
   buildDiscoveryParams,
 };

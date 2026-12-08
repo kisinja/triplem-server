@@ -154,6 +154,18 @@ function parseYearRange(params) {
   };
 }
 
+function parseCountry(value) {
+  if (value === undefined || value === "") {
+    return null;
+  }
+
+  if (typeof value !== "string" || !/^[a-zA-Z]{2}$/.test(value)) {
+    throw new AppError(400, "country must be a two-letter country code.");
+  }
+
+  return value.toUpperCase();
+}
+
 // ==============================================
 // MAIN VALIDATOR
 // ==============================================
@@ -198,6 +210,7 @@ function validateDiscoveryParams(params) {
   }
 
   const language = parseLanguage(params.language);
+  const country = parseCountry(params.country);
 
   const yearRange = parseYearRange(params);
 
@@ -215,6 +228,7 @@ function validateDiscoveryParams(params) {
     maxRuntime,
 
     language,
+    country,
     sort,
     page,
   };
