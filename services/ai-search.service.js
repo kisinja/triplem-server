@@ -28,6 +28,7 @@ const { getGenres, discoverContent } = require("./discovery.service");
 const { getPersonCredits } = require("./people.service");
 
 const { remember } = require("../utils/search-cache");
+const { rememberAI } = require("../utils/ai-search-cache");
 
 const {
   normalizeTitle,
@@ -40,14 +41,24 @@ const { getBlockedTitleSet } = require("../utils/blocked-titles");
 // CONFIGURATION
 // ==============================================
 
+// Maximum candidates retrieved from TMDB.
 const MAX_CANDIDATES = 48;
+
+// Maximum candidates sent to Groq for ranking.
+const MAX_RANKING_CANDIDATES = 24;
+
+// Maximum additional title metadata checks.
 const MAX_DETAIL_CHECKS = 32;
+
 const DETAIL_CONCURRENCY = 4;
+
+// Maximum overview length sent to Groq.
+const MAX_RANKING_OVERVIEW_LENGTH = 320;
 
 const TMDB_METADATA_TTL = 60 * 60 * 1000;
 
 // Increment when changing prompts or AI behaviour.
-const PIPELINE_VERSION = "v3";
+const PIPELINE_VERSION = "v4";
 
 // ==============================================
 // GENERAL HELPERS
@@ -159,7 +170,7 @@ async function interpretRequest(request, userId) {
     genres,
   ]);
 
-  return remember(
+  return rememberAI(
     `ai:intent:${cacheKey}`,
     async () => {
       const output = await generateStructured({
@@ -566,12 +577,6 @@ async function retrieveDiscovery(plan, blockedTitles) {
 async function retrievePerson(plan, blockedTitles) {
   const person = await resolvePerson(plan.personName);
 
-  const debug = process.env.NODE_ENV !== "production";
-
-  if (debug) {
-    console.log("[AI_SEARCH:RESOLVED_PERSON]", person);
-  }
-
   if (!person) {
     return {
       candidates: [],
@@ -593,32 +598,7 @@ async function retrievePerson(plan, blockedTitles) {
 
   const allCredits = plan.personRole === "cast" ? cast : crew;
 
-  if (debug) {
-    console.log("[AI_SEARCH:PERSON_CREDITS]", {
-      cast: cast.length,
-      crew: crew.length,
-      selectedCredits: allCredits.length,
-    });
-
-    console.table(
-      allCredits.slice(0, 10).map((item) => ({
-        title: item.title,
-        type: item.type,
-        year: item.year,
-        genreIds: item.genreIds?.join(","),
-        rating: item.voteAverage,
-      })),
-    );
-  }
-
   const candidates = await verifyCandidates(allCredits, plan, blockedTitles);
-
-  if (debug) {
-    console.log("[AI_SEARCH:VERIFIED_CANDIDATES]", {
-      count: candidates.length,
-      titles: candidates.map((item) => item.title),
-    });
-  }
 
   return {
     candidates,
@@ -697,7 +677,7 @@ function createRankingCandidate(item) {
     title: item.title,
     year: item.year,
 
-    overview: String(item.overview ?? "").slice(0, 500),
+    overview: String(item.overview ?? "").slice(0, MAX_RANKING_OVERVIEW_LENGTH),
 
     rating: item.voteAverage,
     voteCount: item.voteCount,
@@ -770,7 +750,9 @@ async function rankCandidates({
 }) {
   const config = getAIConfig();
 
-  const metadata = candidates.map(createRankingCandidate);
+  const rankingCandidates = candidates.slice(0, MAX_RANKING_CANDIDATES);
+
+  const metadata = rankingCandidates.map(createRankingCandidate);
 
   const cacheKey = hash([
     PIPELINE_VERSION,
@@ -783,7 +765,7 @@ async function rankCandidates({
     metadata,
   ]);
 
-  const selections = await remember(
+  const selections = await rememberAI(
     `ai:ranking:${cacheKey}`,
     async () => {
       const output = await generateStructured({
@@ -808,12 +790,14 @@ async function rankCandidates({
         },
       });
 
-      return validateRanking(output, candidates, request.limit);
+      return validateRanking(output, rankingCandidates, request.limit);
     },
     config.cacheTtlMs,
   );
 
-  const byKey = new Map(candidates.map((item) => [titleKey(item), item]));
+  const byKey = new Map(
+    rankingCandidates.map((item) => [titleKey(item), item]),
+  );
 
   return selections
     .map((selection) => {
@@ -866,19 +850,6 @@ function applyRequestedSort(items, sort) {
 
 async function searchWithAI(request, userId) {
   const plan = await interpretRequest(request, userId);
-
-  if (process.env.NODE_ENV !== "production") {
-    console.log("[AI_SEARCH:INTENT]", {
-      mode: plan.mode,
-      type: plan.type,
-      personName: plan.personName,
-      personRole: plan.personRole,
-      movieGenreIds: plan.movieGenreIds,
-      tvGenreIds: plan.tvGenreIds,
-      yearFrom: plan.yearFrom,
-      yearTo: plan.yearTo,
-    });
-  }
 
   if (plan.mode === "unsupported") {
     return createResponse({
@@ -961,7 +932,7 @@ async function searchWithAI(request, userId) {
       ...item,
 
       reason:
-        "Catalogue candidate. AI relevance ranking is currently unavailable.",
+        "Catalogue suggestion based on available search filters. AI relevance ranking is temporarily unavailable.",
     }));
   }
 

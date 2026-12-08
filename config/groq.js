@@ -1,5 +1,9 @@
 const GroqModule = require("groq-sdk");
 const { AppError } = require("../middleware/error-handler");
+const {
+  reserveGroqCall,
+  handleGroqRateLimit,
+} = require("../utils/groq-protection");
 
 const Groq = GroqModule.default || GroqModule.Groq || GroqModule;
 
@@ -98,6 +102,12 @@ async function generateStructured({
 }) {
   const groq = getGroqClient();
 
+  // Reserve capacity immediately before
+  // making an actual provider request.
+  reserveGroqCall();
+
+  const startedAt = Date.now();
+
   try {
     const response = await groq.chat.completions.create({
       model: getAIConfig().model,
@@ -127,6 +137,19 @@ async function generateStructured({
       },
     });
 
+    console.info("[AI_SEARCH:GROQ_COMPLETION]", {
+      operation: name,
+      model: getAIConfig().model,
+
+      durationMs: Date.now() - startedAt,
+
+      inputTokens: response.usage?.prompt_tokens ?? null,
+
+      outputTokens: response.usage?.completion_tokens ?? null,
+
+      totalTokens: response.usage?.total_tokens ?? null,
+    });
+
     const choice = response.choices?.[0];
 
     const content = choice?.message?.content;
@@ -144,6 +167,7 @@ async function generateStructured({
 
     return JSON.parse(content);
   } catch (error) {
+    handleGroqRateLimit(error);
     if (error instanceof AppError) {
       throw error;
     }

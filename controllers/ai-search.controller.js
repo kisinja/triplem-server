@@ -2,6 +2,10 @@ const { AppError } = require("../middleware/error-handler");
 
 const { searchWithAI } = require("../services/ai-search.service");
 
+const { getAICacheStats } = require("../utils/ai-search-cache");
+
+const { getGroqProtectionStats } = require("../utils/groq-protection");
+
 // ==============================================
 // POST /api/search/ai
 // ==============================================
@@ -22,9 +26,14 @@ async function aiSearch(req, res, next) {
       mode: response.mode,
       status: response.status,
       ranking: response.ranking,
+
       count: response.count,
 
       durationMs: Date.now() - startedAt,
+
+      cache: getAICacheStats(),
+
+      provider: getGroqProtectionStats(),
     });
 
     return res.json({

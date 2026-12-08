@@ -8,7 +8,8 @@
     "dev": "node --watch server.js",
     "postinstall": "prisma generate",
     "build": "prisma generate",
-    "make-admin": "node scripts/make-admin.js"
+    "make-admin": "node scripts/make-admin.js",
+    "test:ai": "node --test tests/ai-search.test.js"
   },
   "keywords": [
     "express",
