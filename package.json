@@ -9,7 +9,8 @@
     "postinstall": "prisma generate",
     "build": "prisma generate",
     "make-admin": "node scripts/make-admin.js",
-    "test:ai": "node --test tests/ai-search.test.js"
+    "test:ai": "node --test tests/ai-search.test.js",
+    "test:playback": "node --test tests/playback.test.js"
   },
   "keywords": [
     "express",
