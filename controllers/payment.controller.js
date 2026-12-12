@@ -403,10 +403,17 @@ async function darajaCallback(req, res) {
  */
 async function history(req, res) {
   const payments = await prisma.payment.findMany({
-    where: { userId: req.userId },
-    orderBy: { createdAt: "desc" },
+    where: {
+      userId: req.userId,
+    },
+
+    orderBy: {
+      createdAt: "desc",
+    },
+
     select: {
       id: true,
+      providerPaymentId: true,
       amount: true,
       currency: true,
       plan: true,
