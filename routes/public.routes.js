@@ -1,6 +1,15 @@
 const express = require("express");
 const axios = require("axios");
+
+const appRelease = require("../controllers/app-release.controller");
+
 const router = express.Router();
+
+function asyncHandler(handler) {
+  return (req, res, next) => {
+    Promise.resolve(handler(req, res, next)).catch(next);
+  };
+}
 
 let cache = { at: 0, items: null };
 
@@ -35,5 +44,18 @@ router.get("/trending", async (req, res, next) => {
     next(err);
   }
 });
+
+// ==========================================
+// PUBLIC APPLICATION RELEASES
+// ==========================================
+
+router.get("/app-releases/latest", asyncHandler(appRelease.getLatestRelease));
+
+router.get("/app-releases/check", asyncHandler(appRelease.checkForUpdates));
+
+router.get(
+  "/app-releases/:id/download",
+  asyncHandler(appRelease.downloadRelease),
+);
 
 module.exports = router;

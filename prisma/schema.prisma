@@ -35,6 +35,7 @@ enum AuditTargetType {
   message
   title
   promoter
+  appRelease
 }
 
 enum TitleType {
@@ -70,6 +71,17 @@ enum AdminEmailStatus {
   PENDING
   SENT
   UNKNOWN
+}
+
+enum AppPlatform {
+  ANDROID
+  IOS
+}
+
+enum AppReleaseStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
 }
 
 model User {
@@ -118,6 +130,8 @@ model User {
   receivedAdminEmails AdminUserEmail[] @relation("AdminEmailRecipient")
 
   sentAdminEmails AdminUserEmail[] @relation("AdminEmailSender")
+
+  createdAppReleases AppRelease[] @relation("AppReleaseCreator")
 
   @@index([createdAt])
   @@index([subscriptionExpiresAt])
@@ -455,4 +469,45 @@ model AdminUserEmail {
   @@index([userId, createdAt])
   @@index([adminId, createdAt])
   @@index([status, createdAt])
+}
+
+// ==========================================
+// MOBILE APPLICATION RELEASES
+// ==========================================
+
+model AppRelease {
+  id String @id @default(uuid())
+
+  platform    AppPlatform @default(ANDROID)
+  version     String      @db.VarChar(32)
+  buildNumber Int
+
+  title        String @db.VarChar(150)
+  releaseNotes String @db.Text
+
+  downloadUrl   String @db.Text
+  fileSizeBytes Int?
+
+  minimumVersion     String @db.VarChar(32)
+  minimumBuildNumber Int    @default(1)
+
+  forceUpdate Boolean          @default(false)
+  status      AppReleaseStatus @default(DRAFT)
+
+  downloadCount Int @default(0)
+
+  createdById String
+  createdBy   User   @relation("AppReleaseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  publishedAt DateTime?
+  archivedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([platform, version])
+  @@unique([platform, buildNumber])
+  @@index([platform, status, buildNumber])
+  @@index([createdById])
+  @@index([createdAt])
 }

@@ -1,6 +1,7 @@
 const express = require("express");
 const admin = require("../controllers/admin.controller");
 const promoterAdmin = require("../controllers/admin.promoter.controller");
+const appRelease = require("../controllers/app-release.controller");
 
 const router = express.Router();
 
@@ -56,5 +57,29 @@ router.post(
   "/promoters/:id/payouts",
   asyncHandler(promoterAdmin.recordPromoterPayout),
 );
+
+// ==========================================
+// APPLICATION RELEASE MANAGEMENT
+// ==========================================
+
+router.get("/app-releases", asyncHandler(appRelease.listReleases));
+
+router.get("/app-releases/:id", asyncHandler(appRelease.getRelease));
+
+router.post("/app-releases", asyncHandler(appRelease.createRelease));
+
+router.patch("/app-releases/:id", asyncHandler(appRelease.updateRelease));
+
+router.post(
+  "/app-releases/:id/publish",
+  asyncHandler(appRelease.publishRelease),
+);
+
+router.post(
+  "/app-releases/:id/archive",
+  asyncHandler(appRelease.archiveRelease),
+);
+
+router.delete("/app-releases/:id", asyncHandler(appRelease.deleteRelease));
 
 module.exports = router;
