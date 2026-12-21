@@ -84,6 +84,11 @@ enum AppReleaseStatus {
   ARCHIVED
 }
 
+enum SubscriptionProduct {
+  STANDARD
+  TV
+}
+
 model User {
   id           String  @id @default(uuid())
   email        String  @unique
@@ -94,11 +99,12 @@ model User {
 
   phoneNumber String?
 
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
-  payments              Payment[]
-  role                  ROLES     @default(USER)
-  subscriptionExpiresAt DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  payments                Payment[]
+  role                    ROLES     @default(USER)
+  subscriptionExpiresAt   DateTime?
+  tvSubscriptionExpiresAt DateTime?
 
   passwordResetToken   String?
   passwordResetExpires DateTime?
@@ -134,6 +140,7 @@ model User {
   createdAppReleases AppRelease[] @relation("AppReleaseCreator")
 
   @@index([createdAt])
+  @@index([tvSubscriptionExpiresAt])
   @@index([subscriptionExpiresAt])
 }
 
@@ -238,10 +245,13 @@ model Payment {
   updatedAt  DateTime    @updatedAt
   commission Commission?
 
+  product SubscriptionProduct @default(STANDARD)
+
   @@index([userId])
   @@index([status])
   @@index([createdAt])
   @@index([provider, status, nextProviderCheckAt])
+  @@index([product, status])
 }
 
 // --- Promoter ---
