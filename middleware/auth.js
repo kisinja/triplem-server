@@ -4,6 +4,14 @@ const { AppError } = require("./error-handler");
 
 const { getStandardPaymentPlan } = require("../config/subscription-plans");
 
+const { createRequireTVSubscription } = require("./tv-subscription");
+
+const { SUBSCRIPTION_PRODUCTS } = require("../config/subscription-plans");
+
+const {
+  getSubscriptionEntitlement,
+} = require("../utils/subscription-entitlements");
+
 // ==============================================
 // STANDARD SUBSCRIPTION COMPATIBILITY
 // ==============================================
@@ -89,9 +97,12 @@ async function requireSubscription(req, res, next) {
       return next(new AppError(401, "Please sign in."));
     }
 
-    const active =
-      user.role === "ADMIN" ||
-      (user.subscriptionExpiresAt && user.subscriptionExpiresAt > new Date());
+    const entitlement = getSubscriptionEntitlement(
+      user,
+      SUBSCRIPTION_PRODUCTS.STANDARD,
+    );
+
+    const active = entitlement.active;
 
     if (!active) {
       return next(
@@ -108,6 +119,8 @@ async function requireSubscription(req, res, next) {
   }
 }
 
+const requireTVSubscription = createRequireTVSubscription(prisma);
+
 // ==============================================
 // EXPORTS
 // ==============================================
@@ -115,6 +128,7 @@ async function requireSubscription(req, res, next) {
 module.exports = {
   requireAuth,
   requireSubscription,
+  requireTVSubscription,
 
   WEEKLY_PRICE_KES,
   MONTHLY_PRICE_KES,

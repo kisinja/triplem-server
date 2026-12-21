@@ -36,6 +36,7 @@ const PAYMENT_SELECT = {
   provider: true,
   providerPaymentId: true,
   plan: true,
+  product: true,
   userId: true,
   phone: true,
   checkoutRequestId: true,
@@ -814,9 +815,12 @@ async function refundPayment(req, res) {
   const payment = await prisma.$transaction(async (db) => {
     const current = await db.payment.findUnique({
       where: { id },
-      select: { id: true, userId: true, status: true },
+      select: { id: true, userId: true, status: true, product: true },
     });
     if (!current) throw new AppError(404, "Payment not found.");
+    if (current.product !== "STANDARD") {
+      throw new AppError(409, "TV payment refunds are not available yet.");
+    }
     if (current.status !== "SUCCEEDED") {
       throw new AppError(409, "Only succeeded payments can be refunded.");
     }

@@ -6,6 +6,9 @@ const { sendPasswordResetEmail, sendWelcomeEmail } = require("../utils/email");
 const { AppError } = require("../middleware/error-handler");
 const { createPasswordResetLink } = require("../utils/password-reset");
 const { resolveRegistrationAttribution } = require("../utils/referral");
+const {
+  getAccountEntitlements,
+} = require("../utils/subscription-entitlements");
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_NUMBER_PATTERN = /^0[17]\d{8}$/;
@@ -261,14 +264,32 @@ async function login(req, res) {
   });
 }
 
+// ==============================================
+// GET CURRENT AUTHENTICATED ACCOUNT
+// ==============================================
+
 async function getMe(req, res, next) {
   try {
+    // ============================================
+    // AUTHENTICATION GUARD
+    // ============================================
+
     if (!req.userId) {
-      return res.status(401).json({ success: false, error: "Please sign in." });
+      return res.status(401).json({
+        success: false,
+        error: "Please sign in.",
+      });
     }
 
+    // ============================================
+    // LOAD ACCOUNT
+    // ============================================
+
     const user = await prisma.user.findUnique({
-      where: { id: req.userId },
+      where: {
+        id: req.userId,
+      },
+
       select: {
         id: true,
         email: true,
@@ -277,32 +298,50 @@ async function getMe(req, res, next) {
         avatarUrl: true,
         role: true,
         createdAt: true,
+
         subscriptionExpiresAt: true,
+        tvSubscriptionExpiresAt: true,
       },
     });
 
     if (!user) {
-      return res.status(404).json({ success: false, error: "Not found." });
+      return res.status(404).json({
+        success: false,
+        error: "Not found.",
+      });
     }
 
-    const active =
-      user.role === "ADMIN" ||
-      (!!user.subscriptionExpiresAt && user.subscriptionExpiresAt > new Date());
+    // ============================================
+    // RESOLVE ACCOUNT ENTITLEMENTS
+    // ============================================
 
-    res.json({
+    const subscriptions = getAccountEntitlements(user);
+
+    // ============================================
+    // RESPONSE
+    // ============================================
+
+    return res.json({
       success: true,
+
       user: toPublicUser(user),
-      subscription: {
-        active,
-        expiresAt: user.subscriptionExpiresAt,
-        admin: user.role === "ADMIN",
+
+      // Preserve the existing response consumed
+      // by website and mobile clients.
+
+      subscription: subscriptions.standard,
+
+      // Independent product entitlements.
+
+      subscriptions: {
+        standard: subscriptions.standard,
+        tv: subscriptions.tv,
       },
     });
-  } catch (err) {
-    next(err);
+  } catch (error) {
+    next(error);
   }
 }
-
 /**
  * POST /api/auth/forgot-password
  * Body: { email }
