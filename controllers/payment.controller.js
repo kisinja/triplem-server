@@ -1,7 +1,7 @@
 const axios = require("axios");
 const prisma = require("../lib/prisma");
 const { AppError } = require("../middleware/error-handler");
-const { getPlan, PLANS } = require("../middleware/auth");
+const { getPlan } = require("../middleware/auth");
 const {
   resolvePaymentPlan,
   extendSubscription,
@@ -23,6 +23,11 @@ const {
   claimProviderCheck,
   INITIAL_QUERY_DELAY_MS,
 } = require("../utils/payment-reconciliation");
+const {
+  SUBSCRIPTION_PRODUCTS,
+  getLegacyStandardPlans,
+  isValidSubscriptionPlan,
+} = require("../config/subscription-plans");
 
 const CURRENCY = "KES";
 const DARAJA_TIMEOUT_MS = 15000;
@@ -170,11 +175,26 @@ async function initialize(req, res) {
   const planId = req.body?.plan;
   const phone = req.body?.phone;
 
+  const product =
+    req.body?.product === undefined
+      ? SUBSCRIPTION_PRODUCTS.STANDARD
+      : req.body.product;
+
   // ============================================
   // VALIDATE INPUT
   // ============================================
 
-  if (!["weekly", "monthly"].includes(planId)) {
+  // Existing clients can omit the product and
+  // continue purchasing Standard subscriptions.
+
+  if (product !== SUBSCRIPTION_PRODUCTS.STANDARD) {
+    throw new AppError(
+      400,
+      "The selected subscription product is not available for purchase yet.",
+    );
+  }
+
+  if (!isValidSubscriptionPlan(planId)) {
     throw new AppError(400, "Please select a valid subscription plan.");
   }
 
@@ -855,28 +875,11 @@ async function verify(req, res) {
  * GET /api/payments/plans
  */
 async function listPlans(req, res) {
-  res.json({
+  return res.json({
     success: true,
-    plans: [
-      {
-        id: PLANS.weekly.id,
-        amountKes: PLANS.weekly.amountKes,
-        label: PLANS.weekly.label,
-        description: "KES 30 per week",
-        durationDays: 7,
-      },
-      {
-        id: PLANS.monthly.id,
-        amountKes: PLANS.monthly.amountKes,
-        label: PLANS.monthly.label,
-        description: "KES 100 per month · Save KES 20",
-        durationDays: 30,
-        savingsKes: 20,
-      },
-    ],
+    plans: getLegacyStandardPlans(),
   });
 }
-
 /**
  * POST /api/payments/daraja/callback
  *

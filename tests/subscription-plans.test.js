@@ -194,3 +194,106 @@ test("subscription configuration cannot be mutated", () => {
   assert.equal(Reflect.set(plan, "amountKes", 1), false);
   assert.equal(plan.amountKes, 350);
 });
+
+// ==============================================
+// STANDARD PAYMENT COMPATIBILITY
+// ==============================================
+
+const { getStandardPaymentPlan } = require("../config/subscription-plans");
+
+const { resolvePaymentPlan } = require("../utils/subscription");
+
+test("Standard weekly payment duration is seven days", () => {
+  const plan = getStandardPaymentPlan("weekly");
+
+  assert.equal(plan.durationMs, 7 * 24 * 60 * 60 * 1000);
+
+  assert.equal(plan.amountKes, 30);
+});
+
+test("Standard monthly payment duration is thirty days", () => {
+  const plan = getStandardPaymentPlan("monthly");
+
+  assert.equal(plan.durationMs, 30 * 24 * 60 * 60 * 1000);
+
+  assert.equal(plan.amountKes, 100);
+});
+
+test("compatibility adapter rejects an invalid plan", () => {
+  assert.equal(getStandardPaymentPlan("yearly"), null);
+});
+
+test("resolves an existing Standard weekly payment", () => {
+  const plan = resolvePaymentPlan({
+    product: "STANDARD",
+    plan: "weekly",
+    amount: 30,
+  });
+
+  assert.equal(plan.id, "weekly");
+  assert.equal(plan.amountKes, 30);
+});
+
+test("resolves an existing Standard monthly payment", () => {
+  const plan = resolvePaymentPlan({
+    product: "STANDARD",
+    plan: "monthly",
+    amount: 100,
+  });
+
+  assert.equal(plan.id, "monthly");
+  assert.equal(plan.amountKes, 100);
+});
+
+test("supports legacy Standard payment objects", () => {
+  const plan = resolvePaymentPlan({
+    plan: "monthly",
+    amount: 100,
+  });
+
+  assert.equal(plan.id, "monthly");
+});
+
+test("preserves legacy Standard amount fallback", () => {
+  const plan = resolvePaymentPlan({
+    product: "STANDARD",
+    amount: 100,
+  });
+
+  assert.equal(plan.id, "monthly");
+});
+
+test("TV payment cannot be fulfilled as Standard", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+        plan: "weekly",
+        amount: 100,
+      }),
+    /cannot be fulfilled yet/,
+  );
+});
+
+test("unknown payment product is rejected", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "UNKNOWN",
+        plan: "monthly",
+        amount: 100,
+      }),
+    /cannot be fulfilled yet/,
+  );
+});
+
+test("invalid legacy payment amount is rejected", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "STANDARD",
+        amount: -100,
+      }),
+    /Invalid payment amount/,
+  );
+});

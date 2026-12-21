@@ -143,6 +143,25 @@ function getLegacyStandardPlans() {
 }
 
 // ==============================================
+// STANDARD PAYMENT COMPATIBILITY
+// ==============================================
+
+function getStandardPaymentPlan(planId) {
+  const plan = getSubscriptionPlan(SUBSCRIPTION_PRODUCTS.STANDARD, planId);
+
+  if (!plan) {
+    return null;
+  }
+
+  return {
+    id: plan.id,
+    amountKes: plan.amountKes,
+    durationMs: plan.durationDays * 24 * 60 * 60 * 1000,
+    label: plan.label,
+  };
+}
+
+// ==============================================
 // EXPORTS
 // ==============================================
 
@@ -155,4 +174,5 @@ module.exports = {
   getSubscriptionPlan,
   getSubscriptionPlans,
   getLegacyStandardPlans,
+  getStandardPaymentPlan,
 };
