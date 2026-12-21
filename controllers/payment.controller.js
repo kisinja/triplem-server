@@ -1,4 +1,3 @@
-const crypto = require("crypto");
 const axios = require("axios");
 const prisma = require("../lib/prisma");
 const { AppError } = require("../middleware/error-handler");
@@ -10,8 +9,23 @@ const {
 const { sendPaymentReceiptEmail } = require("../utils/email");
 const { earnCommissionForPayment } = require("../utils/earnCommision");
 const { normalizeKenyanPhone } = require("../utils/phone");
+const {
+  parseDarajaCallback,
+  matchesPayment,
+  validateSuccessMetadata,
+  classifyQueryResponse,
+} = require("../utils/payment-verification");
+const {
+  reservePayment,
+  buildInitializationResponse,
+} = require("../utils/payment-initialization");
+const {
+  claimProviderCheck,
+  INITIAL_QUERY_DELAY_MS,
+} = require("../utils/payment-reconciliation");
 
 const CURRENCY = "KES";
+const DARAJA_TIMEOUT_MS = 15000;
 
 // ======================
 // Daraja Helpers
@@ -35,8 +49,18 @@ async function getAccessToken() {
 
   const { data } = await axios.get(
     `${DARAJA_BASE}/oauth/v1/generate?grant_type=client_credentials`,
-    { headers: { Authorization: `Basic ${auth}` } },
+    {
+      timeout: DARAJA_TIMEOUT_MS,
+
+      headers: {
+        Authorization: `Basic ${auth}`,
+      },
+    },
   );
+
+  if (typeof data.access_token !== "string" || !data.access_token) {
+    throw new Error("Daraja returned an invalid access token.");
+  }
 
   cachedToken = data.access_token;
   tokenExpiry = Date.now() + (data.expires_in - 60) * 1000;
@@ -56,16 +80,99 @@ function generatePassword() {
   );
   return { password, timestamp };
 }
+
+/**
+ * Independently confirm an STK Push result
+ * directly with Safaricom.
+ */
+async function queryDarajaPayment(payment) {
+  if (
+    payment.provider !== "daraja" ||
+    !payment.checkoutRequestId ||
+    !payment.merchantRequestId
+  ) {
+    return {
+      status: "UNCONFIRMED",
+    };
+  }
+
+  try {
+    const token = await getAccessToken();
+
+    const { password, timestamp } = generatePassword();
+
+    const { data } = await axios.post(
+      `${DARAJA_BASE}/mpesa/stkpushquery/v1/query`,
+      {
+        BusinessShortCode: process.env.DARAJA_SHORTCODE,
+
+        Password: password,
+
+        Timestamp: timestamp,
+
+        CheckoutRequestID: payment.checkoutRequestId,
+      },
+      {
+        timeout: DARAJA_TIMEOUT_MS,
+
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      },
+    );
+
+    return classifyQueryResponse(payment, data);
+  } catch (error) {
+    // Never interpret a provider timeout or
+    // network failure as a rejected payment.
+
+    const providerError = error.response?.data;
+
+    console.warn("[Payments] Daraja query unavailable", {
+      paymentId: payment.id,
+
+      httpStatus: error.response?.status ?? null,
+
+      errorCode: providerError?.errorCode ?? null,
+
+      errorMessage:
+        typeof providerError?.errorMessage === "string"
+          ? providerError.errorMessage.slice(0, 300)
+          : null,
+
+      requestId: providerError?.requestId ?? null,
+
+      transportCode: error.code ?? null,
+    });
+
+    return {
+      status: "UNCONFIRMED",
+    };
+  }
+}
+
 /**
  * POST /api/payments/initialize
  * Body: { plan?: "weekly" | "monthly", phone: "07XXXXXXXX" }
  */
 async function initialize(req, res) {
-  const user = await prisma.user.findUnique({ where: { id: req.userId } });
-  if (!user) throw new AppError(401, "Please sign in.");
+  const user = await prisma.user.findUnique({
+    where: {
+      id: req.userId,
+    },
+  });
+
+  if (!user) {
+    throw new AppError(401, "Please sign in.");
+  }
 
   const planId = req.body?.plan;
   const phone = req.body?.phone;
+
+  // ============================================
+  // VALIDATE INPUT
+  // ============================================
 
   if (!["weekly", "monthly"].includes(planId)) {
     throw new AppError(400, "Please select a valid subscription plan.");
@@ -86,55 +193,106 @@ async function initialize(req, res) {
 
   const plan = getPlan(planId);
 
-  const reference = `mw_${user.id}_${Date.now()}_${crypto
-    .randomBytes(4)
-    .toString("hex")}`;
+  // ============================================
+  // RESERVE PAYMENT ATOMICALLY
+  // ============================================
 
-  // Create pending payment first
-  const payment = await prisma.payment.create({
-    data: {
-      amount: plan.amountKes,
-      currency: CURRENCY,
-      provider: "daraja",
-      providerPaymentId: reference,
-      plan: plan.id,
-      userId: user.id,
-      status: "PENDING",
-      phone: formattedPhone,
-    },
+  const reservation = await reservePayment(prisma, {
+    userId: user.id,
+    plan,
+    phone: formattedPhone,
   });
 
+  const payment = reservation.payment;
+
+  // ============================================
+  // REUSE EXISTING PAYMENT
+  // ============================================
+
+  if (reservation.reused) {
+    return res.status(payment.checkoutRequestId ? 200 : 202).json(
+      buildInitializationResponse(payment, {
+        reused: true,
+      }),
+    );
+  }
+
+  // Track whether the STK request may have
+  // reached Safaricom.
+
+  let requestDispatched = false;
+
   try {
+    // ==========================================
+    // PREPARE DARAJA REQUEST
+    // ==========================================
+
     const token = await getAccessToken();
+
     const { password, timestamp } = generatePassword();
 
     const payload = {
       BusinessShortCode: process.env.DARAJA_SHORTCODE,
+
       Password: password,
+
       Timestamp: timestamp,
-      TransactionType: "CustomerBuyGoodsOnline",
+
+      TransactionType: isSandbox
+        ? "CustomerPayBillOnline"
+        : "CustomerBuyGoodsOnline",
+
       Amount: plan.amountKes,
+
       PartyA: formattedPhone,
-      PartyB: process.env.DARAJA_TILL_NUMBER,
+
+      PartyB: isSandbox
+        ? process.env.DARAJA_SHORTCODE
+        : process.env.DARAJA_TILL_NUMBER,
+
       PhoneNumber: formattedPhone,
+
       CallBackURL: process.env.DARAJA_CALLBACK_URL,
+
       AccountReference:
         plan.id === "monthly" ? "TripleMMonthly" : "TripleMWeekly",
-      TransactionDesc: `Subscription`,
+
+      TransactionDesc: "Subscription",
     };
+
+    // Once dispatched, a network error cannot
+    // prove that Safaricom rejected the request.
+
+    requestDispatched = true;
 
     const { data: stkRes } = await axios.post(
       `${DARAJA_BASE}/mpesa/stkpush/v1/processrequest`,
       payload,
       {
+        timeout: DARAJA_TIMEOUT_MS,
+
         headers: {
           Authorization: `Bearer ${token}`,
+
           "Content-Type": "application/json",
         },
       },
     );
 
-    if (String(stkRes.ResponseCode) !== "0") {
+    // ==========================================
+    // HANDLE EXPLICIT PROVIDER REJECTION
+    // ==========================================
+
+    const responseCode =
+      stkRes?.ResponseCode == null ? null : String(stkRes.ResponseCode).trim();
+
+    if (
+      responseCode &&
+      /^\d+$/.test(responseCode) &&
+      responseCode !== "0" &&
+      !stkRes?.CheckoutRequestID &&
+      !stkRes?.MerchantRequestID
+    ) {
       const failureReason =
         stkRes.errorMessage ||
         stkRes.ResponseDescription ||
@@ -146,71 +304,150 @@ async function initialize(req, res) {
           id: payment.id,
           status: "PENDING",
         },
+
         data: {
           status: "FAILED",
+
           failureReason: String(failureReason).slice(0, 1000),
         },
       });
 
-      throw new AppError(400, "Failed to initiate M-Pesa payment.");
+      return res.status(400).json({
+        success: false,
+
+        error: "Failed to initiate M-Pesa payment.",
+
+        reference: payment.providerPaymentId,
+      });
     }
 
-    // Save CheckoutRequestID for callback matching
-    await prisma.payment.update({
-      where: { id: payment.id },
+    // ==========================================
+    // VALIDATE PROVIDER IDENTIFIERS
+    // ==========================================
+
+    const checkoutRequestId = stkRes?.CheckoutRequestID;
+
+    const merchantRequestId = stkRes?.MerchantRequestID;
+
+    if (
+      responseCode !== "0" ||
+      typeof checkoutRequestId !== "string" ||
+      !checkoutRequestId.trim() ||
+      checkoutRequestId.length > 255 ||
+      typeof merchantRequestId !== "string" ||
+      !merchantRequestId.trim() ||
+      merchantRequestId.length > 255
+    ) {
+      throw new Error("Daraja returned an incomplete payment response.");
+    }
+
+    // ==========================================
+    // SAVE PROVIDER PAYMENT IDENTIFIERS
+    // ==========================================
+
+    const updatedPayment = await prisma.payment.update({
+      where: {
+        id: payment.id,
+      },
+
       data: {
-        checkoutRequestId: stkRes.CheckoutRequestID,
-        merchantRequestId: stkRes.MerchantRequestID,
+        checkoutRequestId,
+
+        merchantRequestId,
+
+        failureReason: null,
+
+        nextProviderCheckAt: new Date(Date.now() + INITIAL_QUERY_DELAY_MS),
       },
     });
 
-    res.status(201).json({
-      success: true,
-      reference,
-      plan: plan.id,
-      amount: plan.amountKes,
-      message:
-        "STK Push sent. Please check your phone and enter your M-Pesa PIN.",
-      checkoutRequestId: stkRes.CheckoutRequestID,
+    return res.status(201).json(buildInitializationResponse(updatedPayment));
+  } catch (error) {
+    // ==========================================
+    // SAFE FAILURE HANDLING
+    // ==========================================
+
+    console.warn("[Payments] Initialization unsuccessful", {
+      paymentId: payment.id,
+
+      requestDispatched,
+
+      httpStatus: error.response?.status,
     });
-  } catch (err) {
-    const providerResponse = err.response?.data;
 
-    const providerReason =
-      providerResponse?.errorMessage ||
-      providerResponse?.ResponseDescription ||
-      providerResponse?.ResultDesc ||
-      providerResponse?.CustomerMessage;
+    if (!requestDispatched) {
+      // Authentication or preparation failed
+      // before an STK request was dispatched.
+      // The customer can safely retry.
 
-    const failureReason =
-      typeof providerReason === "string" && providerReason.trim()
-        ? providerReason.trim().slice(0, 1000)
-        : "Unable to initiate M-Pesa payment.";
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
 
-    // A timeout or connection failure does not necessarily
-    // mean that M-Pesa rejected the transaction.
-    const uncertainOutcome =
-      err.isAxiosError && (!err.response || err.response.status >= 500);
+          status: "PENDING",
+        },
+
+        data: {
+          status: "FAILED",
+
+          failureReason: "Unable to prepare the M-Pesa payment request.",
+        },
+      });
+
+      return res.status(502).json({
+        success: false,
+
+        error: "Unable to connect to M-Pesa. Please try again.",
+
+        reference: payment.providerPaymentId,
+      });
+    }
+
+    // ==========================================
+    // UNCERTAIN PROVIDER OUTCOME
+    // ==========================================
+
+    // Do NOT mark the payment as failed.
+    //
+    // Safaricom may have received the request
+    // even though our backend did not receive
+    // a complete response.
 
     try {
       await prisma.payment.updateMany({
         where: {
           id: payment.id,
+
           status: "PENDING",
         },
-        data: {
-          ...(uncertainOutcome ? {} : { status: "FAILED" }),
 
-          failureReason: uncertainOutcome
-            ? "Unable to confirm the payment request. Provider verification required."
-            : failureReason,
+        data: {
+          failureReason: "Payment request awaiting provider confirmation.",
         },
       });
     } catch (updateError) {
-      console.error("Unable to record payment failure:", updateError.message);
+      console.error("[Payments] Unable to record uncertain payment", {
+        paymentId: payment.id,
+      });
     }
 
-    throw err;
+    const currentPayment = await prisma.payment.findUnique({
+      where: {
+        id: payment.id,
+      },
+    });
+
+    if (!currentPayment) {
+      throw error;
+    }
+
+    return res.status(202).json(
+      buildInitializationResponse(currentPayment, {
+        uncertain:
+          currentPayment.status === "PENDING" &&
+          !currentPayment.checkoutRequestId,
+      }),
+    );
   }
 }
 
@@ -218,39 +455,114 @@ async function initialize(req, res) {
  * Grant access using payment.plan duration (7d or 30d).
  * Also earns promoter commission in the same transaction when eligible.
  */
+/**
+ * Grant access only after independent
+ * provider verification.
+ *
+ * Subscription extension and commission
+ * creation remain transactional.
+ */
 async function fulfillReference(reference, extra = {}) {
   const payment = await prisma.payment.findUnique({
-    where: { providerPaymentId: reference },
+    where: {
+      providerPaymentId: reference,
+    },
   });
-  if (!payment) throw new AppError(404, "Payment not found.");
-  if (payment.status === "SUCCEEDED") return payment;
+
+  if (!payment) {
+    throw new AppError(404, "Payment not found.");
+  }
+
+  if (payment.status === "SUCCEEDED") {
+    return payment;
+  }
+
+  // ============================================
+  // SECURITY CHECKS
+  // ============================================
+
+  if (
+    extra.providerVerified !== true ||
+    payment.provider !== "daraja" ||
+    extra.checkoutRequestId !== payment.checkoutRequestId
+  ) {
+    throw new AppError(400, "Payment has not been verified.");
+  }
+
+  if (payment.status !== "PENDING") {
+    return payment;
+  }
 
   const plan = resolvePaymentPlan(payment);
 
+  const paidAt = new Date();
+
   let newExpiry = null;
+
   let userForEmail = null;
+
   let claimedPayment = false;
 
+  // ============================================
+  // ATOMIC FULFILLMENT
+  // ============================================
+
   await prisma.$transaction(async (db) => {
+    // Lock the user before updating the payment.
+    // This matches the lock order used during
+    // payment initialization.
+
+    const lockedUsers = await db.$queryRaw`
+    SELECT "id"
+    FROM "User"
+    WHERE "id" = ${payment.userId}
+    FOR UPDATE
+  `;
+
+    if (!lockedUsers.length) {
+      throw new AppError(404, "Payment account not found.");
+    }
+
     const claimed = await db.payment.updateMany({
-      where: { id: payment.id, status: "PENDING" },
+      where: {
+        id: payment.id,
+        status: "PENDING",
+        checkoutRequestId: payment.checkoutRequestId,
+      },
+
       data: {
         status: "SUCCEEDED",
+
         mpesaReceipt: extra.mpesaReceipt || null,
-        paidAt: new Date(),
+
+        paidAt,
+
         failureReason: null,
+
+        nextProviderCheckAt: null,
       },
     });
-    if (claimed.count === 0) return;
+
+    // Another request may have fulfilled
+    // this payment already.
+
+    if (claimed.count === 0) {
+      return;
+    }
 
     claimedPayment = true;
 
     const succeededPayment = await db.payment.findUnique({
-      where: { id: payment.id },
+      where: {
+        id: payment.id,
+      },
     });
 
     const user = await db.user.findUnique({
-      where: { id: payment.userId },
+      where: {
+        id: payment.userId,
+      },
+
       select: {
         id: true,
         email: true,
@@ -258,62 +570,284 @@ async function fulfillReference(reference, extra = {}) {
         phoneNumber: true,
       },
     });
-    if (!user) return;
+
+    if (!user) {
+      throw new AppError(404, "Payment account not found.");
+    }
 
     newExpiry = await extendSubscription(db, payment.userId, plan.durationMs);
+
     userForEmail = user;
 
-    // Idempotent: unique paymentId + P2002 swallow inside helper
+    // Preserve promoter commission logic.
+
     if (succeededPayment) {
       await earnCommissionForPayment(db, succeededPayment);
     }
   });
 
-  // Fire-and-forget receipt (only if we claimed + extended)
+  // ============================================
+  // PAYMENT RECEIPT EMAIL
+  // ============================================
+
   if (claimedPayment && userForEmail && newExpiry) {
     sendPaymentReceiptEmail({
       to: userForEmail.email,
+
       name: userForEmail.name,
+
       planLabel: plan.label || payment.plan || "Subscription",
+
       amountKes: payment.amount,
+
       currency: payment.currency || "KES",
+
       expiresAt: newExpiry,
-      paidAt: new Date(),
-      mpesaReceipt: extra.mpesaReceipt || payment.mpesaReceipt,
+
+      paidAt,
+
+      mpesaReceipt: extra.mpesaReceipt || null,
+
       reference: payment.providerPaymentId,
+
       phone: payment.phone || userForEmail.phoneNumber,
-    }).catch((err) => {
-      console.error("Failed to send payment receipt:", err.message);
+    }).catch((error) => {
+      console.error("Failed to send payment receipt:", error.message);
     });
   }
 
-  return {
-    ...payment,
-    status: "SUCCEEDED",
-    plan: plan.id,
-    mpesaReceipt: extra.mpesaReceipt || payment.mpesaReceipt || null,
-  };
+  // Return the actual persisted status.
+  // Never report success solely because
+  // the fulfillment function was called.
+
+  return prisma.payment.findUnique({
+    where: {
+      id: payment.id,
+    },
+  });
+}
+
+/**
+ * Reconcile a pending payment directly
+ * with Safaricom.
+ *
+ * Used by:
+ * - Customer payment verification
+ * - Daraja callbacks
+ * - Automatic reconciliation worker
+ */
+async function reconcilePayment(payment) {
+  if (
+    !payment ||
+    payment.provider !== "daraja" ||
+    payment.status !== "PENDING"
+  ) {
+    return payment;
+  }
+
+  const claimed = await claimProviderCheck(prisma, payment);
+
+  if (!claimed || claimed.status !== "PENDING") {
+    return prisma.payment.findUnique({
+      where: {
+        id: payment.id,
+      },
+    });
+  }
+
+  try {
+    const verification = await queryDarajaPayment(claimed);
+
+    // ========================================
+    // VERIFIED SUCCESS
+    // ========================================
+
+    if (verification.status === "SUCCEEDED") {
+      const fulfilled = await fulfillReference(claimed.providerPaymentId, {
+        providerVerified: true,
+
+        checkoutRequestId: claimed.checkoutRequestId,
+
+        // The STK query does not independently
+        // authenticate a receipt number.
+
+        mpesaReceipt: null,
+      });
+
+      return fulfilled;
+    }
+
+    // ========================================
+    // VERIFIED FAILURE
+    // ========================================
+
+    if (verification.status === "FAILED") {
+      await prisma.payment.updateMany({
+        where: {
+          id: claimed.id,
+
+          status: "PENDING",
+
+          providerCheckCount: claimed.providerCheckCount,
+        },
+
+        data: {
+          status: "FAILED",
+
+          failureReason:
+            verification.reason || "Payment was rejected by M-Pesa.",
+
+          nextProviderCheckAt: null,
+        },
+      });
+
+      return prisma.payment.findUnique({
+        where: {
+          id: claimed.id,
+        },
+      });
+    }
+
+    // ========================================
+    // STILL PENDING OR UNCONFIRMED
+    // ========================================
+
+    await prisma.payment.updateMany({
+      where: {
+        id: claimed.id,
+
+        status: "PENDING",
+
+        providerCheckCount: claimed.providerCheckCount,
+      },
+
+      data: {
+        failureReason: "Awaiting confirmation from M-Pesa.",
+      },
+    });
+  } catch (error) {
+    console.error("[Payments] Reconciliation failed", {
+      paymentId: claimed.id,
+
+      message: error.message,
+    });
+
+    // Preserve the pending payment.
+    // The next attempt will retry after
+    // the reserved cooldown period.
+  }
+
+  return prisma.payment.findUnique({
+    where: {
+      id: payment.id,
+    },
+  });
 }
 
 /**
  * GET /api/payments/verify/:reference
- * (Frontend can still poll this)
+ *
+ * Verify transaction ownership and reconcile
+ * pending payments when eligible.
  */
 async function verify(req, res) {
-  const payment = await prisma.payment.findUnique({
-    where: { providerPaymentId: req.params.reference },
+  let payment = await prisma.payment.findUnique({
+    where: {
+      providerPaymentId: req.params.reference,
+    },
   });
+
+  // Prevent customers from accessing
+  // another user's payment.
+
   if (!payment || payment.userId !== req.userId) {
     throw new AppError(404, "Payment not found.");
   }
 
-  const user = await prisma.user.findUnique({ where: { id: req.userId } });
+  // ==========================================
+  // RECONCILE PENDING PAYMENT
+  // ==========================================
 
-  res.json({
+  if (payment.status === "PENDING" && payment.provider === "daraja") {
+    payment = await reconcilePayment(payment);
+
+    if (!payment) {
+      throw new AppError(404, "Payment not found.");
+    }
+  }
+
+  // Fetch the user after reconciliation
+  // so the returned subscription expiry
+  // includes any successful extension.
+
+  const user = await prisma.user.findUnique({
+    where: {
+      id: req.userId,
+    },
+
+    select: {
+      subscriptionExpiresAt: true,
+    },
+  });
+
+  if (!user) {
+    throw new AppError(404, "User not found.");
+  }
+
+  // ==========================================
+  // BUILD RESPONSE
+  // ==========================================
+
+  const pending = payment.status === "PENDING";
+
+  const manualReviewRequired =
+    pending &&
+    (!payment.checkoutRequestId || !payment.merchantRequestId) &&
+    Date.now() - new Date(payment.createdAt).getTime() > 5 * 60 * 1000;
+
+  res.set("Cache-Control", "no-store");
+
+  return res.json({
     success: true,
+
+    reference: payment.providerPaymentId,
+
     status: payment.status,
+
     plan: payment.plan,
+
+    amount: Number(payment.amount),
+
+    currency: payment.currency,
+
+    mpesaReceipt: payment.mpesaReceipt || null,
+
+    paidAt: payment.paidAt || null,
+
     subscriptionExpiresAt: user.subscriptionExpiresAt,
+
+    failureReason: payment.status === "FAILED" ? payment.failureReason : null,
+
+    reconciliation: {
+      pending,
+
+      manualReviewRequired,
+
+      lastCheckedAt: payment.lastProviderCheckAt,
+
+      nextCheckAt: payment.nextProviderCheckAt,
+
+      attempts: payment.providerCheckCount,
+    },
+
+    message:
+      payment.status === "SUCCEEDED"
+        ? "Payment confirmed successfully."
+        : payment.status === "FAILED"
+          ? "The payment was unsuccessful."
+          : manualReviewRequired
+            ? "Your payment requires additional verification. Please contact support before attempting another payment."
+            : "Awaiting confirmation from M-Pesa.",
   });
 }
 
@@ -345,55 +879,74 @@ async function listPlans(req, res) {
 
 /**
  * POST /api/payments/daraja/callback
- * Called by Safaricom
+ *
+ * Callback notifications trigger independent
+ * reconciliation, but never directly grant access.
  */
 async function darajaCallback(req, res) {
-  // Always acknowledge quickly
-  res.json({ ResultCode: 0, ResultDesc: "Accepted" });
+  res.json({
+    ResultCode: 0,
+    ResultDesc: "Accepted",
+  });
 
   try {
-    const callback = req.body?.Body?.stkCallback;
-    if (!callback) return;
+    const callback = parseDarajaCallback(req.body);
 
-    const checkoutRequestId = callback.CheckoutRequestID;
-    const resultCode = callback.ResultCode;
+    if (!callback) {
+      console.warn("[Payments] Invalid Daraja callback");
 
-    const payment = await prisma.payment.findFirst({
-      where: { checkoutRequestId },
+      return;
+    }
+
+    const payment = await prisma.payment.findUnique({
+      where: {
+        checkoutRequestId: callback.checkoutRequestId,
+      },
     });
 
-    if (!payment || payment.status !== "PENDING") return;
-
-    if (resultCode === 0) {
-      // Success
-      const items = callback.CallbackMetadata?.Item || [];
-      const mpesaReceipt = items.find(
-        (i) => i.Name === "MpesaReceiptNumber",
-      )?.Value;
-      const amount = items.find((i) => i.Name === "Amount")?.Value;
-
-      await fulfillReference(payment.providerPaymentId, {
-        mpesaReceipt,
-        amount,
-      });
-      console.log(
-        `✅ Daraja payment success: ${payment.providerPaymentId} - ${mpesaReceipt}`,
-      );
-    } else {
-      // Failed / Cancelled
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: "FAILED",
-          failureReason: callback.ResultDesc || "Failed",
-        },
-      });
-      console.log(
-        `❌ Daraja payment failed: ${payment.providerPaymentId} - ${callback.ResultDesc}`,
-      );
+    if (!payment || payment.status !== "PENDING") {
+      return;
     }
-  } catch (err) {
-    console.error("Daraja callback error:", err);
+
+    if (!matchesPayment(payment, callback)) {
+      console.warn("[Payments] Callback identity mismatch", {
+        paymentId: payment.id,
+      });
+
+      return;
+    }
+
+    // Validate callback metadata for monitoring.
+    // It is not independently authenticated.
+
+    if (callback.resultCode === "0") {
+      const metadata = validateSuccessMetadata(payment, callback);
+
+      if (!metadata.valid) {
+        console.warn("[Payments] Invalid callback metadata", {
+          paymentId: payment.id,
+
+          reason: metadata.reason,
+        });
+
+        // The automatic reconciliation worker
+        // can still check the original STK request.
+
+        return;
+      }
+    }
+
+    const reconciled = await reconcilePayment(payment);
+
+    console.log("[Payments] Callback processed", {
+      paymentId: payment.id,
+
+      status: reconciled?.status || "UNKNOWN",
+    });
+  } catch (error) {
+    console.error("[Payments] Callback processing failed", {
+      message: error.message,
+    });
   }
 }
 
@@ -434,10 +987,157 @@ async function history(req, res) {
   });
 }
 
+// ==============================================
+// AUTOMATIC PAYMENT RECONCILIATION
+// ==============================================
+
+const RECONCILIATION_INTERVAL_MS = 30 * 1000;
+
+const RECONCILIATION_BATCH_SIZE = 10;
+
+let reconciliationTimer = null;
+
+let reconciliationRunning = false;
+
+let reconciliationEnabled = false;
+
+async function reconcilePendingPayments() {
+  if (reconciliationRunning) {
+    return;
+  }
+
+  reconciliationRunning = true;
+
+  try {
+    const now = new Date();
+
+    const payments = await prisma.payment.findMany({
+      where: {
+        provider: "daraja",
+
+        currency: "KES",
+
+        status: "PENDING",
+
+        providerPaymentId: {
+          not: null,
+        },
+
+        checkoutRequestId: {
+          not: null,
+        },
+
+        merchantRequestId: {
+          not: null,
+        },
+
+        OR: [
+          {
+            nextProviderCheckAt: null,
+          },
+          {
+            nextProviderCheckAt: {
+              lte: now,
+            },
+          },
+        ],
+      },
+
+      orderBy: [
+        {
+          lastProviderCheckAt: {
+            sort: "asc",
+            nulls: "first",
+          },
+        },
+        {
+          createdAt: "asc",
+        },
+      ],
+
+      take: RECONCILIATION_BATCH_SIZE,
+    });
+
+    for (const payment of payments) {
+      try {
+        await reconcilePayment(payment);
+      } catch (error) {
+        console.error("[Payments] Worker payment error", {
+          paymentId: payment.id,
+
+          message: error.message,
+        });
+      }
+    }
+  } catch (error) {
+    console.error("[Payments] Reconciliation worker failed", {
+      message: error.message,
+    });
+  } finally {
+    reconciliationRunning = false;
+  }
+}
+
+// ==============================================
+// START WORKER
+// ==============================================
+
+function startPaymentReconciliation() {
+  if (reconciliationEnabled) return;
+
+  if (process.env.ENABLE_PAYMENT_RECONCILIATION !== "true") {
+    console.log("[Payments] Automatic reconciliation disabled");
+
+    return;
+  }
+
+  reconciliationEnabled = true;
+
+  console.log("[Payments] Automatic reconciliation started");
+
+  async function run() {
+    if (!reconciliationEnabled) return;
+
+    try {
+      await reconcilePendingPayments();
+    } finally {
+      if (reconciliationEnabled) {
+        reconciliationTimer = setTimeout(run, RECONCILIATION_INTERVAL_MS);
+
+        reconciliationTimer.unref?.();
+      }
+    }
+  }
+
+  reconciliationTimer = setTimeout(run, RECONCILIATION_INTERVAL_MS);
+
+  reconciliationTimer.unref?.();
+}
+
+// ==============================================
+// STOP WORKER
+// ==============================================
+
+function stopPaymentReconciliation() {
+  reconciliationEnabled = false;
+
+  if (reconciliationTimer) {
+    clearTimeout(reconciliationTimer);
+
+    reconciliationTimer = null;
+  }
+}
+
 module.exports = {
   initialize,
   verify,
   listPlans,
   darajaCallback,
   history,
+
+  reconcilePendingPayments,
+
+  startPaymentReconciliation,
+
+  stopPaymentReconciliation,
 };

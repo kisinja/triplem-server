@@ -229,6 +229,11 @@ model Payment {
   failureReason     String?
   paidAt            DateTime?
 
+  // Payment reconciliation
+  lastProviderCheckAt DateTime?
+  nextProviderCheckAt DateTime?
+  providerCheckCount  Int       @default(0)
+
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
   commission Commission?
@@ -236,6 +241,7 @@ model Payment {
   @@index([userId])
   @@index([status])
   @@index([createdAt])
+  @@index([provider, status, nextProviderCheckAt])
 }
 
 // --- Promoter ---
@@ -361,6 +367,14 @@ model WatchHistoryItem {
 
   season  Int?
   episode Int?
+
+  // Playback progress in seconds
+  positionSeconds Int?
+  durationSeconds Int?
+
+  // Playback tracking
+  progressUpdatedAt DateTime?
+  completedAt       DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -5,7 +5,9 @@ const {
   addToWatchlist,
   removeFromWatchlist,
   clearWatchlist,
+
   getWatchHistory,
+  getWatchHistoryItem,
   saveWatchHistory,
   removeWatchHistory,
   clearWatchHistory,
@@ -15,18 +17,22 @@ const { requireAuth } = require("../middleware/auth");
 
 const router = express.Router();
 
-// All library endpoints require authentication
+// ============================================
+// AUTHENTICATION
+// ============================================
+
 router.use(requireAuth);
 
-// Prevent private library responses from being cached
+// Prevent private library responses from being cached.
+
 router.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
 
-// ==========================
+// ============================================
 // MY LIST
-// ==========================
+// ============================================
 
 router.get("/my-list", getWatchlist);
 
@@ -36,11 +42,13 @@ router.delete("/my-list/:type/:id", removeFromWatchlist);
 
 router.delete("/my-list", clearWatchlist);
 
-// ==========================
+// ============================================
 // CONTINUE WATCHING
-// ==========================
+// ============================================
 
 router.get("/continue-watching", getWatchHistory);
+
+router.get("/continue-watching/:type/:id", getWatchHistoryItem);
 
 router.put("/continue-watching/:type/:id", saveWatchHistory);
 

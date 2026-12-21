@@ -11,7 +11,11 @@
     "make-admin": "node scripts/make-admin.js",
     "test:ai": "node --test tests/ai-search.test.js",
     "test:playback": "node --test tests/playback.test.js",
-    "test:app-release": "node --test tests/app-release.test.js"
+    "test:app-release": "node --test tests/app-release.test.js",
+    "test:payments": "node --test tests/payment-verification.test.js",
+    "test:payment-init": "node --test tests/payment-initialization.test.js",
+    "test:payment-reconciliation": "node --test tests/payment-reconciliation.test.js",
+    "seed:dev": "node scripts/seed-dev.cjs"
   },
   "keywords": [
     "express",

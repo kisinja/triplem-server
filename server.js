@@ -24,6 +24,10 @@ const watchRoomRoutes = require("./routes/watchRoom.routes");
 const playbackRoutes = require("./routes/playback.route");
 const peopleRoutes = require("./routes/people.routes");
 const aiSearchRoutes = require("./routes/ai-search.routes");
+const {
+  startPaymentReconciliation,
+  stopPaymentReconciliation,
+} = require("./controllers/payment.controller");
 
 const { requireAuth } = require("./middleware/auth");
 const { requireAdmin } = require("./middleware/admin");
@@ -123,5 +127,12 @@ app.use(errorHandler);
 
 httpServer.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
+
   console.log("Socket.IO server initialized.");
+
+  startPaymentReconciliation();
+});
+
+httpServer.on("close", () => {
+  stopPaymentReconciliation();
 });

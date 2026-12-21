@@ -1,6 +1,13 @@
 const prisma = require("../lib/prisma");
 const { AppError } = require("../middleware/error-handler");
 
+const {
+  validateWatchProgress,
+  assertWatchHistoryRevision,
+  nextHistoryRevision,
+  buildWatchProgressFields,
+} = require("../utils/watch-history-progress");
+
 function validateIdentity(type, id) {
   const tmdbId = Number(id);
 
@@ -191,10 +198,15 @@ async function clearWatchlist(req, res, next) {
 
 async function findWatchHistory(userId) {
   return prisma.watchHistoryItem.findMany({
-    where: { userId },
+    where: {
+      userId,
+      completedAt: null,
+    },
+
     orderBy: {
       updatedAt: "desc",
     },
+
     take: 12,
   });
 }
@@ -212,17 +224,13 @@ async function getWatchHistory(req, res, next) {
   }
 }
 
-async function saveWatchHistory(req, res, next) {
+async function getWatchHistoryItem(req, res, next) {
   try {
     const userId = req.userId;
 
     const { type, tmdbId } = validateIdentity(req.params.type, req.params.id);
 
-    const metadata = validateMetadata(req.body);
-
-    const episodeData = validateEpisode(type, req.body || {});
-
-    await prisma.watchHistoryItem.upsert({
+    const item = await prisma.watchHistoryItem.findUnique({
       where: {
         userId_type_tmdbId: {
           userId,
@@ -230,25 +238,150 @@ async function saveWatchHistory(req, res, next) {
           tmdbId,
         },
       },
-      create: {
-        userId,
-        type,
-        tmdbId,
-        ...metadata,
-        ...episodeData,
-      },
-      update: {
-        ...metadata,
-        ...episodeData,
-        updatedAt: new Date(),
-      },
     });
+
+    return res.json({
+      success: true,
+      item,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function saveWatchHistory(req, res, next) {
+  try {
+    const userId = req.userId;
+
+    const { type, tmdbId } = validateIdentity(req.params.type, req.params.id);
+
+    const body = req.body || {};
+
+    if (
+      body.expectedAccountId !== undefined &&
+      body.expectedAccountId !== userId
+    ) {
+      throw new AppError(
+        403,
+        "The playback session belongs to another account.",
+      );
+    }
+
+    const metadata = validateMetadata(body);
+
+    const episodeData = validateEpisode(type, body);
+
+    const progress = validateWatchProgress(body);
+
+    const identity = {
+      userId,
+      type,
+      tmdbId,
+    };
+
+    const uniqueIdentity = {
+      userId_type_tmdbId: identity,
+    };
+
+    let savedItem = null;
+
+    // ==========================================
+    // ATOMIC OPTIMISTIC CONCURRENCY CONTROL
+    // ==========================================
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await prisma.watchHistoryItem.findUnique({
+        where: uniqueIdentity,
+      });
+
+      // Reject stale progress-writing clients.
+      // Legacy metadata-only clients remain supported.
+
+      assertWatchHistoryRevision(existing, progress);
+
+      const now = nextHistoryRevision(existing);
+
+      const progressFields = buildWatchProgressFields({
+        existing,
+        episodeData,
+        progress,
+        now,
+      });
+
+      const data = {
+        ...metadata,
+        ...episodeData,
+        ...progressFields,
+        updatedAt: now,
+      };
+
+      // ========================================
+      // CREATE A NEW HISTORY RECORD
+      // ========================================
+
+      if (!existing) {
+        try {
+          savedItem = await prisma.watchHistoryItem.create({
+            data: {
+              ...identity,
+              ...data,
+            },
+          });
+
+          break;
+        } catch (error) {
+          // Another request may have created the
+          // same record concurrently.
+
+          if (error.code === "P2002") {
+            continue;
+          }
+
+          throw error;
+        }
+      }
+
+      // ========================================
+      // UPDATE ONLY THE REVISION WE READ
+      // ========================================
+
+      const updatedItems = await prisma.watchHistoryItem.updateManyAndReturn({
+        where: {
+          ...identity,
+
+          updatedAt: existing.updatedAt,
+        },
+
+        data,
+      });
+
+      if (updatedItems.length === 1) {
+        savedItem = updatedItems[0];
+
+        break;
+      }
+
+      // Another request changed or deleted this
+      // record. Re-read before attempting a write.
+    }
+
+    if (!savedItem) {
+      throw new AppError(409, "Watch history changed. Refresh and try again.");
+    }
+
+    // ==========================================
+    // RETURN UPDATED HISTORY
+    // ==========================================
 
     const items = await findWatchHistory(userId);
 
     return res.json({
       success: true,
+
       message: "Watch history updated.",
+
+      item: savedItem,
+
       items,
     });
   } catch (error) {
@@ -305,7 +438,9 @@ module.exports = {
   addToWatchlist,
   removeFromWatchlist,
   clearWatchlist,
+
   getWatchHistory,
+  getWatchHistoryItem,
   saveWatchHistory,
   removeWatchHistory,
   clearWatchHistory,
