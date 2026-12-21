@@ -1,0 +1,62 @@
+const express = require("express");
+
+// ==============================================
+// AUTHENTICATION AND ENTITLEMENTS
+// ==============================================
+
+const { requireAuth, requireTVSubscription } = require("../middleware/auth");
+
+// ==============================================
+// SEARCH CONTROLLERS
+// ==============================================
+
+const {
+  search,
+  searchMovies,
+  searchTv,
+} = require("../controllers/search.controller");
+
+const {
+  getTrendingTitles,
+} = require("../controllers/search-extras.controller");
+
+// ==============================================
+// ROUTER
+// ==============================================
+
+const router = express.Router();
+
+// ==============================================
+// TV TRENDING TITLES
+// ==============================================
+
+router.get(
+  "/search/trending",
+  requireAuth,
+  requireTVSubscription,
+  getTrendingTitles,
+);
+
+// ==============================================
+// TV UNIFIED SEARCH
+// ==============================================
+
+router.get("/search", requireAuth, requireTVSubscription, search);
+
+// ==============================================
+// TV MOVIE SEARCH
+// ==============================================
+
+router.get("/search/movies", requireAuth, requireTVSubscription, searchMovies);
+
+// ==============================================
+// TV SERIES SEARCH
+// ==============================================
+
+router.get("/search/tv", requireAuth, requireTVSubscription, searchTv);
+
+// ==============================================
+// EXPORT ROUTER
+// ==============================================
+
+module.exports = router;

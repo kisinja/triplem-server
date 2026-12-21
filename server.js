@@ -24,6 +24,7 @@ const watchRoomRoutes = require("./routes/watchRoom.routes");
 const playbackRoutes = require("./routes/playback.route");
 const peopleRoutes = require("./routes/people.routes");
 const aiSearchRoutes = require("./routes/ai-search.routes");
+const tvAppRoutes = require("./routes/tv-app.routes");
 const {
   startPaymentReconciliation,
   stopPaymentReconciliation,
@@ -64,6 +65,7 @@ app.use(morgan("dev"));
 
 /* ================ Routes ================= */
 app.use("/api/auth", authRoutes);
+app.use("/api/tv-app", tvAppRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/search", aiSearchRoutes);
