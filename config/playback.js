@@ -70,7 +70,51 @@ function getPlaybackConfig(env = process.env) {
   };
 }
 
+// ==============================================
+// ANDROID TV NATIVE PLAYBACK FEATURE TOGGLE
+// ==============================================
+
+function isTVNativePlaybackEnabled(
+  env = process.env,
+) {
+  return (
+    env.NODE_ENV === "development" &&
+    env.TV_NATIVE_PLAYBACK_ENABLED === "true"
+  );
+}
+
+// ==============================================
+// ANDROID TV PLAYBACK CONFIGURATION
+// ==============================================
+
+function getTVPlaybackConfig(
+  env = process.env,
+) {
+  if (!isTVNativePlaybackEnabled(env)) {
+    return {
+      enabled: false,
+      allowedHosts: new Set(),
+      sources: {},
+    };
+  }
+
+  // Reuse our existing configuration validation,
+  // but maintain a separate TV source registry.
+
+  return getPlaybackConfig({
+    FULL_PLAYBACK_ENABLED: "true",
+
+    FULL_PLAYBACK_ALLOWED_HOSTS:
+      env.TV_NATIVE_PLAYBACK_ALLOWED_HOSTS || "",
+
+    FULL_PLAYBACK_SOURCES:
+      env.TV_NATIVE_PLAYBACK_SOURCES || "{}",
+  });
+}
+
 module.exports = {
   isFullPlaybackEnabled,
   getPlaybackConfig,
+  isTVNativePlaybackEnabled,
+  getTVPlaybackConfig,
 };
