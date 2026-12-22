@@ -7,6 +7,12 @@ const express = require("express");
 const { requireAuth, requireTVSubscription } = require("../middleware/auth");
 
 // ==============================================
+// FEED CONTROLLER
+// ==============================================
+
+const { getFeed } = require("../controllers/feed.controller");
+
+// ==============================================
 // SEARCH CONTROLLERS
 // ==============================================
 
@@ -25,6 +31,12 @@ const {
 // ==============================================
 
 const router = express.Router();
+
+// ==============================================
+// TV HOMEPAGE CATALOGUE
+// ==============================================
+
+router.get("/feed", requireAuth, requireTVSubscription, getFeed);
 
 // ==============================================
 // TV TRENDING TITLES
