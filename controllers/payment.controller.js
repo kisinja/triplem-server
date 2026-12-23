@@ -159,7 +159,17 @@ async function queryDarajaPayment(payment) {
 
 /**
  * POST /api/payments/initialize
- * Body: { plan?: "weekly" | "monthly", phone: "07XXXXXXXX" }
+ *
+ * Body:
+ * {
+ *   product?: "STANDARD" | "TV",
+ *   plan: "weekly" | "monthly",
+ *   phone: string
+ * }
+ *
+ * Existing clients default to STANDARD.
+ * TV purchases remain disabled until
+ * product-specific fulfilment is implemented.
  */
 async function initialize(req, res) {
   const user = await prisma.user.findUnique({
@@ -219,6 +229,7 @@ async function initialize(req, res) {
 
   const reservation = await reservePayment(prisma, {
     userId: user.id,
+    product,
     plan,
     phone: formattedPhone,
   });

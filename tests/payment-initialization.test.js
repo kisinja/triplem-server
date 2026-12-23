@@ -7,6 +7,8 @@ const {
   buildInitializationResponse,
 } = require("../utils/payment-initialization");
 
+const { SUBSCRIPTION_PRODUCTS } = require("../config/subscription-plans");
+
 const INPUT = {
   userId: "test-user",
 
@@ -310,4 +312,284 @@ test("preserves persisted payment status", () => {
   });
 
   assert.equal(response.status, "SUCCEEDED");
+});
+
+// ==============================================
+// PRODUCT-SPECIFIC PAYMENT TESTS
+// ==============================================
+
+const TV_WEEKLY_INPUT = {
+  ...INPUT,
+
+  product: SUBSCRIPTION_PRODUCTS.TV,
+
+  plan: {
+    id: "weekly",
+
+    amountKes: 100,
+  },
+};
+
+const TV_MONTHLY_INPUT = {
+  ...INPUT,
+
+  product: SUBSCRIPTION_PRODUCTS.TV,
+
+  plan: {
+    id: "monthly",
+
+    amountKes: 350,
+  },
+};
+
+const TV_PAYMENT = {
+  ...PAYMENT,
+
+  product: SUBSCRIPTION_PRODUCTS.TV,
+
+  amount: "100.00",
+};
+
+// ==============================================
+// LEGACY CLIENT COMPATIBILITY
+// ==============================================
+
+test("defaults existing payment requests to Standard", async () => {
+  const prisma = createMockPrisma();
+
+  const result = await reservePayment(prisma, INPUT);
+
+  assert.equal(result.payment.product, SUBSCRIPTION_PRODUCTS.STANDARD);
+
+  assert.equal(result.payment.amount, 30);
+});
+
+// ==============================================
+// TV PAYMENT RESERVATIONS
+// ==============================================
+
+test("creates a TV weekly payment reservation", async () => {
+  const prisma = createMockPrisma();
+
+  const result = await reservePayment(prisma, TV_WEEKLY_INPUT);
+
+  assert.equal(result.reused, false);
+
+  assert.equal(result.payment.product, SUBSCRIPTION_PRODUCTS.TV);
+
+  assert.equal(result.payment.plan, "weekly");
+
+  assert.equal(result.payment.amount, 100);
+
+  assert.equal(prisma.calls.creates, 1);
+});
+
+test("creates a TV monthly payment reservation", async () => {
+  const prisma = createMockPrisma();
+
+  const result = await reservePayment(prisma, TV_MONTHLY_INPUT);
+
+  assert.equal(result.payment.product, SUBSCRIPTION_PRODUCTS.TV);
+
+  assert.equal(result.payment.plan, "monthly");
+
+  assert.equal(result.payment.amount, 350);
+});
+
+test("rejects an unsupported payment product", async () => {
+  const prisma = createMockPrisma();
+
+  await assert.rejects(
+    () =>
+      reservePayment(prisma, {
+        ...INPUT,
+
+        product: "UNKNOWN",
+      }),
+
+    (error) => error.statusCode === 400,
+  );
+
+  assert.equal(prisma.calls.transactions, 0);
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("rejects a null payment product", async () => {
+  const prisma = createMockPrisma();
+
+  await assert.rejects(
+    () =>
+      reservePayment(prisma, {
+        ...INPUT,
+
+        product: null,
+      }),
+
+    (error) => error.statusCode === 400,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+// ==============================================
+// CROSS-PRODUCT PAYMENT PROTECTION
+// ==============================================
+
+test("cannot reuse Standard payment for a TV purchase", async () => {
+  const prisma = createMockPrisma({
+    pending: {
+      ...PAYMENT,
+
+      product: SUBSCRIPTION_PRODUCTS.STANDARD,
+    },
+  });
+
+  await assert.rejects(
+    () => reservePayment(prisma, TV_WEEKLY_INPUT),
+
+    (error) => error.statusCode === 409,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("cannot reuse TV payment for a Standard purchase", async () => {
+  const prisma = createMockPrisma({
+    pending: TV_PAYMENT,
+  });
+
+  await assert.rejects(
+    () => reservePayment(prisma, INPUT),
+
+    (error) => error.statusCode === 409,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("equal payment amounts do not allow cross-product reuse", async () => {
+  const prisma = createMockPrisma({
+    pending: {
+      ...PAYMENT,
+
+      product: SUBSCRIPTION_PRODUCTS.STANDARD,
+
+      plan: "monthly",
+
+      amount: "100.00",
+    },
+  });
+
+  await assert.rejects(
+    () => reservePayment(prisma, TV_WEEKLY_INPUT),
+
+    (error) => error.statusCode === 409,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("reuses matching TV payment reservation", async () => {
+  const prisma = createMockPrisma({
+    pending: TV_PAYMENT,
+  });
+
+  const result = await reservePayment(prisma, TV_WEEKLY_INPUT);
+
+  assert.equal(result.reused, true);
+
+  assert.equal(result.payment.product, SUBSCRIPTION_PRODUCTS.TV);
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("rejects pending payment with mismatched amount", async () => {
+  const prisma = createMockPrisma({
+    pending: {
+      ...TV_PAYMENT,
+
+      amount: "30.00",
+    },
+  });
+
+  await assert.rejects(
+    () => reservePayment(prisma, TV_WEEKLY_INPUT),
+
+    (error) => error.statusCode === 409,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+test("preserves TV payment awaiting provider confirmation", async () => {
+  const prisma = createMockPrisma({
+    pending: {
+      ...TV_PAYMENT,
+
+      checkoutRequestId: null,
+    },
+  });
+
+  const result = await reservePayment(prisma, TV_WEEKLY_INPUT);
+
+  assert.equal(result.reused, true);
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+// ==============================================
+// ACCOUNT-WIDE PAYMENT COOLDOWN
+// ==============================================
+
+test("preserves payment cooldown across subscription products", async () => {
+  const prisma = createMockPrisma({
+    recentSuccess: {
+      ...PAYMENT,
+
+      product: SUBSCRIPTION_PRODUCTS.STANDARD,
+
+      status: "SUCCEEDED",
+
+      paidAt: new Date(),
+    },
+  });
+
+  await assert.rejects(
+    () => reservePayment(prisma, TV_WEEKLY_INPUT),
+
+    (error) => error.statusCode === 409,
+  );
+
+  assert.equal(prisma.calls.creates, 0);
+});
+
+// ==============================================
+// PRODUCT-SPECIFIC RESPONSE TESTS
+// ==============================================
+
+test("includes Standard product in legacy initialization responses", () => {
+  const response = buildInitializationResponse(PAYMENT);
+
+  assert.equal(response.product, SUBSCRIPTION_PRODUCTS.STANDARD);
+
+  assert.equal(response.amount, 30);
+});
+
+test("includes TV product in initialization responses", () => {
+  const response = buildInitializationResponse(TV_PAYMENT);
+
+  assert.equal(response.product, SUBSCRIPTION_PRODUCTS.TV);
+
+  assert.equal(response.amount, 100);
+});
+
+test("preserves TV product when confirmation is uncertain", () => {
+  const response = buildInitializationResponse(TV_PAYMENT, {
+    uncertain: true,
+  });
+
+  assert.equal(response.product, SUBSCRIPTION_PRODUCTS.TV);
+
+  assert.equal(response.awaitingConfirmation, true);
 });

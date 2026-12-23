@@ -2,18 +2,48 @@ const crypto = require("node:crypto");
 
 const { AppError } = require("../middleware/error-handler");
 
-// Prevent accidental repeat purchases immediately
-// after a successful payment.
+const { SUBSCRIPTION_PRODUCTS } = require("../config/subscription-plans");
+
+// ==============================================
+// PAYMENT CONFIGURATION
+// ==============================================
 
 const SUCCESS_COOLDOWN_MS = 60 * 1000;
+
+// ==============================================
+// VALIDATE SUBSCRIPTION PRODUCT
+// ==============================================
+
+function validateProduct(product) {
+  if (
+    product !== SUBSCRIPTION_PRODUCTS.STANDARD &&
+    product !== SUBSCRIPTION_PRODUCTS.TV
+  ) {
+    throw new AppError(400, "Invalid subscription product.");
+  }
+
+  return product;
+}
+
+// ==============================================
+// RESERVE PAYMENT
+// ==============================================
 
 /**
  * Reserve a payment before contacting Daraja.
  *
- * The user row lock ensures that only one request
- * per account can reserve a payment at a time.
+ * The user row lock prevents concurrent requests
+ * from reserving duplicate payments for an account.
+ *
+ * Existing callers default to STANDARD.
  */
-async function reservePayment(prisma, { userId, plan, phone }) {
+
+async function reservePayment(
+  prisma,
+  { userId, plan, phone, product = SUBSCRIPTION_PRODUCTS.STANDARD },
+) {
+  const paymentProduct = validateProduct(product);
+
   return prisma.$transaction(
     async (db) => {
       // ========================================
@@ -21,11 +51,11 @@ async function reservePayment(prisma, { userId, plan, phone }) {
       // ========================================
 
       const lockedUsers = await db.$queryRaw`
-      SELECT "id"
-      FROM "User"
-      WHERE "id" = ${userId}
-      FOR UPDATE
-    `;
+        SELECT "id"
+        FROM "User"
+        WHERE "id" = ${userId}
+        FOR UPDATE
+      `;
 
       if (!lockedUsers.length) {
         throw new AppError(401, "Please sign in.");
@@ -38,7 +68,9 @@ async function reservePayment(prisma, { userId, plan, phone }) {
       const pendingPayment = await db.payment.findFirst({
         where: {
           userId,
+
           provider: "daraja",
+
           status: "PENDING",
         },
 
@@ -48,16 +80,29 @@ async function reservePayment(prisma, { userId, plan, phone }) {
       });
 
       if (pendingPayment) {
+        // Existing payment objects without an
+        // explicit product are treated as Standard.
+
+        const pendingProduct =
+          pendingPayment.product ?? SUBSCRIPTION_PRODUCTS.STANDARD;
+
+        const sameProduct = pendingProduct === paymentProduct;
+
         const samePlan = pendingPayment.plan === plan.id;
 
         const samePhone = pendingPayment.phone === phone;
 
-        if (!samePlan || !samePhone) {
+        const sameAmount = Number(pendingPayment.amount) === plan.amountKes;
+
+        if (!sameProduct || !samePlan || !samePhone || !sameAmount) {
           throw new AppError(
             409,
             "You already have a pending M-Pesa payment. Check its status before starting another payment.",
           );
         }
+
+        // Never create another payment when an
+        // earlier payment requires verification.
 
         if (!pendingPayment.providerPaymentId) {
           throw new AppError(
@@ -68,6 +113,7 @@ async function reservePayment(prisma, { userId, plan, phone }) {
 
         return {
           reused: true,
+
           payment: pendingPayment,
         };
       }
@@ -79,7 +125,9 @@ async function reservePayment(prisma, { userId, plan, phone }) {
       const recentSuccessfulPayment = await db.payment.findFirst({
         where: {
           userId,
+
           provider: "daraja",
+
           status: "SUCCEEDED",
 
           paidAt: {
@@ -100,12 +148,16 @@ async function reservePayment(prisma, { userId, plan, phone }) {
       }
 
       // ========================================
-      // CREATE PAYMENT RESERVATION
+      // GENERATE UNIQUE PAYMENT REFERENCE
       // ========================================
 
       const reference = `mw_${userId}_${Date.now()}_${crypto
         .randomBytes(8)
         .toString("hex")}`;
+
+      // ========================================
+      // CREATE PAYMENT RESERVATION
+      // ========================================
 
       const payment = await db.payment.create({
         data: {
@@ -114,6 +166,8 @@ async function reservePayment(prisma, { userId, plan, phone }) {
           provider: "daraja",
 
           providerPaymentId: reference,
+
+          product: paymentProduct,
 
           amount: plan.amountKes,
 
@@ -129,9 +183,11 @@ async function reservePayment(prisma, { userId, plan, phone }) {
 
       return {
         reused: false,
+
         payment,
       };
     },
+
     {
       isolationLevel: "ReadCommitted",
 
@@ -170,6 +226,8 @@ function buildInitializationResponse(
 
     reference: payment.providerPaymentId,
 
+    product: payment.product ?? SUBSCRIPTION_PRODUCTS.STANDARD,
+
     plan: payment.plan,
 
     amount: Number(payment.amount),
@@ -186,8 +244,14 @@ function buildInitializationResponse(
   };
 }
 
+// ==============================================
+// EXPORTS
+// ==============================================
+
 module.exports = {
   reservePayment,
+
   buildInitializationResponse,
+
   SUCCESS_COOLDOWN_MS,
 };
