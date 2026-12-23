@@ -17,6 +17,10 @@ const {
   earnCommissionForPayment,
   reverseCommissionForPayment,
 } = require("../utils/earnCommision");
+const {
+  getLockedPayment,
+  revokePaymentAccess,
+} = require("../utils/admin-payment");
 
 const USER_SELECT = {
   id: true,
@@ -718,154 +722,339 @@ async function getPayment(req, res) {
   res.json({ success: true, payment: toPayment(payment) });
 }
 
+// ==============================================
+// ADMIN PAYMENT RECONCILIATION
+// ==============================================
+
 async function reconcilePayment(req, res) {
   const id = getPaymentId(req.params.id);
+
   assertObject(req.body);
+
   assertAllowedKeys(req.body, ["mpesaReceipt", "note"]);
+
   const mpesaReceipt = requiredString(
     req.body.mpesaReceipt,
     "mpesaReceipt",
     100,
   );
+
   const note =
     req.body.note === undefined
       ? undefined
       : requiredString(req.body.note, "note", 500);
 
-  const result = await prisma.$transaction(async (db) => {
-    const payment = await db.payment.findUnique({
-      where: { id },
-      select: { ...PAYMENT_SELECT },
-    });
-    if (!payment) throw new AppError(404, "Payment not found.");
-    if (payment.status === "SUCCEEDED") return { payment, idempotent: true };
-    if (!["PENDING", "FAILED"].includes(payment.status)) {
-      throw new AppError(
-        409,
-        "Only pending or failed payments can be reconciled.",
+  // ============================================
+  // ATOMIC PAYMENT RECONCILIATION
+  // ============================================
+
+  const result = await prisma.$transaction(
+    async (db) => {
+      // Lock the account before modifying payment.
+
+      const payment = await getLockedPayment(db, id, PAYMENT_SELECT);
+
+      // ========================================
+      // IDEMPOTENCY
+      // ========================================
+
+      if (payment.status === "SUCCEEDED") {
+        return {
+          payment,
+          idempotent: true,
+        };
+      }
+
+      if (!["PENDING", "FAILED"].includes(payment.status)) {
+        throw new AppError(
+          409,
+          "Only pending or failed payments can be reconciled.",
+        );
+      }
+
+      // ========================================
+      // RESOLVE PURCHASED PRODUCT
+      // ========================================
+
+      const plan = resolvePaymentPlan(payment);
+
+      const paidAt = new Date();
+
+      // ========================================
+      // CLAIM PAYMENT
+      // ========================================
+
+      const claimed = await db.payment.updateMany({
+        where: {
+          id,
+
+          status: {
+            in: ["PENDING", "FAILED"],
+          },
+        },
+
+        data: {
+          status: "SUCCEEDED",
+
+          mpesaReceipt,
+
+          paidAt,
+
+          failureReason: null,
+
+          nextProviderCheckAt: null,
+        },
+      });
+
+      if (claimed.count !== 1) {
+        const current = await db.payment.findUnique({
+          where: {
+            id,
+          },
+
+          select: PAYMENT_SELECT,
+        });
+
+        if (current?.status === "SUCCEEDED") {
+          return {
+            payment: current,
+            idempotent: true,
+          };
+        }
+
+        throw new AppError(409, "This payment can no longer be reconciled.");
+      }
+
+      // ========================================
+      // EXTEND THE CORRECT SUBSCRIPTION
+      // ========================================
+
+      const entitlementExpiresAt = await extendSubscription(
+        db,
+        payment.userId,
+        plan.durationMs,
+        paidAt,
+        plan.product,
       );
-    }
-    const plan = resolvePaymentPlan(payment);
-    const paidAt = new Date();
-    const claimed = await db.payment.updateMany({
-      where: { id, status: { in: ["PENDING", "FAILED"] } },
-      data: { status: "SUCCEEDED", mpesaReceipt, paidAt, failureReason: null },
-    });
-    if (!claimed.count) {
-      const current = await db.payment.findUnique({
-        where: { id },
+
+      // ========================================
+      // PROMOTER COMMISSION
+      // ========================================
+
+      const succeededPayment = await db.payment.findUnique({
+        where: {
+          id,
+        },
+
         select: PAYMENT_SELECT,
       });
-      if (current && current.status === "SUCCEEDED") {
-        return { payment: current, idempotent: true };
+
+      if (!succeededPayment) {
+        throw new AppError(404, "Payment not found.");
       }
-      throw new AppError(409, "This payment can no longer be reconciled.");
-    }
 
-    await extendSubscription(
-      db,
-      payment.userId,
-      plan.durationMs,
-      paidAt,
-      plan.product,
-    );
-
-    const succeededPayment = await db.payment.findUnique({
-      where: { id },
-      select: PAYMENT_SELECT,
-    });
-    if (succeededPayment) {
       await earnCommissionForPayment(db, succeededPayment);
-    }
 
-    await writeAudit(db, {
-      adminId: req.userId,
-      action: "payment.reconciled",
-      targetType: "payment",
-      targetId: String(id),
-      details: { mpesaReceipt, ...(note ? { note } : {}) },
-    });
+      // ========================================
+      // ADMIN AUDIT LOG
+      // ========================================
 
-    return {
-      payment: {
-        ...payment,
-        status: "SUCCEEDED",
-        mpesaReceipt,
-        paidAt,
-        failureReason: null,
-      },
-      idempotent: false,
-    };
-  });
+      await writeAudit(db, {
+        adminId: req.userId,
+
+        action: "payment.reconciled",
+
+        targetType: "payment",
+
+        targetId: String(id),
+
+        details: {
+          mpesaReceipt,
+
+          product: plan.product,
+
+          plan: plan.id,
+
+          entitlementExpiresAt: entitlementExpiresAt.toISOString(),
+
+          ...(note ? { note } : {}),
+        },
+      });
+
+      return {
+        payment: succeededPayment,
+
+        idempotent: false,
+      };
+    },
+    {
+      isolationLevel: "ReadCommitted",
+
+      maxWait: 5000,
+
+      timeout: 10000,
+    },
+  );
+
+  // ============================================
+  // RESPONSE
+  // ============================================
 
   res.json({
     success: true,
+
     payment: toPayment(result.payment),
+
     idempotent: result.idempotent,
   });
 }
 
+// ==============================================
+// ADMIN PAYMENT REFUND
+// ==============================================
+
 async function refundPayment(req, res) {
   const id = getPaymentId(req.params.id);
+
   assertObject(req.body);
+
   assertAllowedKeys(req.body, ["note", "revokeAccess"]);
+
   const note = requiredString(req.body.note, "note", 500);
+
   if (
     req.body.revokeAccess !== undefined &&
     typeof req.body.revokeAccess !== "boolean"
   ) {
     throw new AppError(400, "revokeAccess must be a boolean.");
   }
+
   const revokeAccess = req.body.revokeAccess === true;
 
-  const payment = await prisma.$transaction(async (db) => {
-    const current = await db.payment.findUnique({
-      where: { id },
-      select: { id: true, userId: true, status: true, product: true },
-    });
-    if (!current) throw new AppError(404, "Payment not found.");
-    if (current.product !== "STANDARD") {
-      throw new AppError(409, "TV payment refunds are not available yet.");
-    }
-    if (current.status !== "SUCCEEDED") {
-      throw new AppError(409, "Only succeeded payments can be refunded.");
-    }
+  // ============================================
+  // ATOMIC REFUND
+  // ============================================
 
-    const transitioned = await db.payment.updateMany({
-      where: { id, status: "SUCCEEDED" },
-      data: { status: "REFUNDED" },
-    });
-    if (!transitioned.count) {
-      throw new AppError(409, "Only succeeded payments can be refunded.");
-    }
+  const payment = await prisma.$transaction(
+    async (db) => {
+      // Maintain account-first locking order.
 
-    // PENDING commission → CANCELLED; PAID → negative adjustment
-    await reverseCommissionForPayment(db, id);
+      const current = await getLockedPayment(db, id, PAYMENT_SELECT);
 
-    const updated = await db.payment.findUnique({
-      where: { id },
-      select: PAYMENT_SELECT,
-    });
+      // ========================================
+      // VALIDATE PAYMENT
+      // ========================================
 
-    if (revokeAccess) {
-      await db.user.update({
-        where: { id: current.userId },
-        data: { subscriptionExpiresAt: new Date() },
+      if (!["STANDARD", "TV"].includes(current.product)) {
+        throw new AppError(409, "Unsupported payment product.");
+      }
+
+      if (current.status !== "SUCCEEDED") {
+        throw new AppError(409, "Only succeeded payments can be refunded.");
+      }
+
+      // ========================================
+      // TRANSITION PAYMENT
+      // ========================================
+
+      const transitioned = await db.payment.updateMany({
+        where: {
+          id,
+
+          status: "SUCCEEDED",
+        },
+
+        data: {
+          status: "REFUNDED",
+
+          nextProviderCheckAt: null,
+        },
       });
-    }
 
-    await writeAudit(db, {
-      adminId: req.userId,
-      action: "payment.refunded",
-      targetType: "payment",
-      targetId: String(id),
-      details: { note, revokeAccess },
-    });
+      if (transitioned.count !== 1) {
+        throw new AppError(409, "Only succeeded payments can be refunded.");
+      }
 
-    return updated;
+      // ========================================
+      // REVERSE PROMOTER COMMISSION
+      // ========================================
+
+      await reverseCommissionForPayment(db, id);
+
+      // ========================================
+      // OPTIONAL ACCESS REVOCATION
+      // ========================================
+
+      let revocation = null;
+
+      if (revokeAccess) {
+        revocation = await revokePaymentAccess(db, current, new Date());
+      }
+
+      // ========================================
+      // ADMIN AUDIT LOG
+      // ========================================
+
+      await writeAudit(db, {
+        adminId: req.userId,
+
+        action: "payment.refunded",
+
+        targetType: "payment",
+
+        targetId: String(id),
+
+        details: {
+          note,
+
+          product: current.product,
+
+          plan: current.plan,
+
+          revokeAccess,
+
+          ...(revocation
+            ? {
+                revokedExpiryField: revocation.expiryField,
+
+                revokedAt: revocation.expiresAt.toISOString(),
+              }
+            : {}),
+        },
+      });
+
+      // ========================================
+      // RETURN UPDATED PAYMENT
+      // ========================================
+
+      const updated = await db.payment.findUnique({
+        where: {
+          id,
+        },
+
+        select: PAYMENT_SELECT,
+      });
+
+      if (!updated) {
+        throw new AppError(404, "Payment not found.");
+      }
+
+      return updated;
+    },
+    {
+      isolationLevel: "ReadCommitted",
+
+      maxWait: 5000,
+
+      timeout: 10000,
+    },
+  );
+
+  res.json({
+    success: true,
+
+    payment: toPayment(payment),
   });
-
-  res.json({ success: true, payment: toPayment(payment) });
 }
 
 async function listMessages(req, res) {
