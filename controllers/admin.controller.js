@@ -762,7 +762,13 @@ async function reconcilePayment(req, res) {
       throw new AppError(409, "This payment can no longer be reconciled.");
     }
 
-    await extendSubscription(db, payment.userId, plan.durationMs, paidAt);
+    await extendSubscription(
+      db,
+      payment.userId,
+      plan.durationMs,
+      paidAt,
+      plan.product,
+    );
 
     const succeededPayment = await db.payment.findUnique({
       where: { id },

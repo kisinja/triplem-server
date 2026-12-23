@@ -606,7 +606,13 @@ async function fulfillReference(reference, extra = {}) {
       throw new AppError(404, "Payment account not found.");
     }
 
-    newExpiry = await extendSubscription(db, payment.userId, plan.durationMs);
+    newExpiry = await extendSubscription(
+      db,
+      payment.userId,
+      plan.durationMs,
+      paidAt,
+      plan.product,
+    );
 
     userForEmail = user;
 
@@ -818,6 +824,7 @@ async function verify(req, res) {
 
     select: {
       subscriptionExpiresAt: true,
+      tvSubscriptionExpiresAt: true,
     },
   });
 
@@ -844,6 +851,7 @@ async function verify(req, res) {
     reference: payment.providerPaymentId,
 
     status: payment.status,
+    product: payment.product,
 
     plan: payment.plan,
 
@@ -856,6 +864,13 @@ async function verify(req, res) {
     paidAt: payment.paidAt || null,
 
     subscriptionExpiresAt: user.subscriptionExpiresAt,
+
+    tvSubscriptionExpiresAt: user.tvSubscriptionExpiresAt,
+
+    entitlementExpiresAt:
+      payment.product === SUBSCRIPTION_PRODUCTS.TV
+        ? user.tvSubscriptionExpiresAt
+        : user.subscriptionExpiresAt,
 
     failureReason: payment.status === "FAILED" ? payment.failureReason : null,
 
@@ -983,6 +998,7 @@ async function history(req, res) {
       providerPaymentId: true,
       amount: true,
       currency: true,
+      product: true,
       plan: true,
       status: true,
       provider: true,

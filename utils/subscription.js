@@ -1,42 +1,53 @@
+const { AppError } = require("../middleware/error-handler");
+
 const {
   SUBSCRIPTION_PRODUCTS,
+  isValidSubscriptionProduct,
+  isValidSubscriptionPlan,
+  getSubscriptionPlan,
   getStandardPaymentPlan,
 } = require("../config/subscription-plans");
 
-const { AppError } = require("../middleware/error-handler");
+// ==============================================
+// SUBSCRIPTION CONFIGURATION
+// ==============================================
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ==============================================
-// RESOLVE EXISTING STANDARD PAYMENT PLAN
+// RESOLVE SUBSCRIPTION EXPIRY FIELD
+// ==============================================
+
+function getExpiryField(product) {
+  switch (product) {
+    case SUBSCRIPTION_PRODUCTS.STANDARD:
+      return "subscriptionExpiresAt";
+
+    case SUBSCRIPTION_PRODUCTS.TV:
+      return "tvSubscriptionExpiresAt";
+
+    default:
+      throw new AppError(400, "Invalid subscription product.");
+  }
+}
+
+// ==============================================
+// RESOLVE PAYMENT PLAN
 // ==============================================
 
 function resolvePaymentPlan(payment) {
   if (!payment || typeof payment !== "object") {
-    throw new AppError(400, "Invalid payment information.");
+    throw new AppError(400, "Invalid payment.");
   }
 
-  // Preserve compatibility with legacy internal
-  // objects that do not contain a product field.
+  // Historical payments without a product
+  // belong to the Standard subscription.
 
-  const product =
-    payment.product === undefined
-      ? SUBSCRIPTION_PRODUCTS.STANDARD
-      : payment.product;
+  const product = payment.product ?? SUBSCRIPTION_PRODUCTS.STANDARD;
 
-  // TV fulfillment is deliberately disabled until
-  // product-specific activation is implemented.
-
-  if (product !== SUBSCRIPTION_PRODUCTS.STANDARD) {
-    throw new AppError(409, "This payment product cannot be fulfilled yet.");
+  if (!isValidSubscriptionProduct(product)) {
+    throw new AppError(400, "This payment product cannot be fulfilled yet.");
   }
-
-  const configuredPlan = getStandardPaymentPlan(payment.plan);
-
-  if (configuredPlan) {
-    return configuredPlan;
-  }
-
-  // Legacy Standard-only payment compatibility.
-  // Never use this amount-based fallback for TV.
 
   const amount = Number(payment.amount);
 
@@ -44,20 +55,105 @@ function resolvePaymentPlan(payment) {
     throw new AppError(400, "Invalid payment amount.");
   }
 
-  const monthlyPlan = getStandardPaymentPlan("monthly");
+  // ============================================
+  // TV PAYMENT RESOLUTION
+  // ============================================
 
-  return amount >= monthlyPlan.amountKes
-    ? monthlyPlan
-    : getStandardPaymentPlan("weekly");
+  if (product === SUBSCRIPTION_PRODUCTS.TV) {
+    // Never infer a TV plan from its price.
+    // Both product and plan must be persisted.
+
+    if (!isValidSubscriptionPlan(payment.plan)) {
+      throw new AppError(400, "Invalid TV subscription plan.");
+    }
+
+    const plan = getSubscriptionPlan(product, payment.plan);
+
+    if (!plan) {
+      throw new AppError(400, "Unable to resolve TV subscription plan.");
+    }
+
+    if (payment.currency !== plan.currency || amount !== plan.amountKes) {
+      throw new AppError(
+        400,
+        "Payment does not match the TV subscription plan.",
+      );
+    }
+
+    return {
+      id: plan.id,
+
+      product: plan.product,
+
+      amountKes: plan.amountKes,
+
+      durationMs: plan.durationDays * DAY_MS,
+
+      label: plan.label,
+    };
+  }
+
+  // ============================================
+  // STANDARD PAYMENT RESOLUTION
+  // ============================================
+
+  let planId = payment.plan;
+
+  // Preserve historical Standard payments that
+  // predate explicit subscription plan identifiers.
+
+  if (planId == null || planId === "") {
+    planId = amount >= 100 ? "monthly" : "weekly";
+  }
+
+  if (!isValidSubscriptionPlan(planId)) {
+    throw new AppError(400, "Invalid Standard subscription plan.");
+  }
+
+  const plan = getStandardPaymentPlan(planId);
+
+  if (!plan) {
+    throw new AppError(400, "Unable to resolve Standard subscription plan.");
+  }
+
+  return {
+    ...plan,
+
+    product: SUBSCRIPTION_PRODUCTS.STANDARD,
+  };
 }
 
 // ==============================================
-// EXTEND STANDARD SUBSCRIPTION
+// EXTEND SUBSCRIPTION
 // ==============================================
 
-async function extendSubscription(db, userId, durationMs, now = new Date()) {
+/**
+ * Extend only the selected subscription product.
+ *
+ * The caller must supply a Prisma transaction client.
+ *
+ * Existing callers retain Standard behaviour by
+ * omitting the product parameter.
+ */
+async function extendSubscription(
+  db,
+  userId,
+  durationMs,
+  now = new Date(),
+  product = SUBSCRIPTION_PRODUCTS.STANDARD,
+) {
+  // ============================================
+  // VALIDATE INPUT
+  // ============================================
+
+  const expiryField = getExpiryField(product);
+
   if (!Number.isSafeInteger(durationMs) || durationMs <= 0) {
     throw new AppError(400, "Invalid subscription duration.");
+  }
+
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new AppError(400, "Invalid subscription date.");
   }
 
   // ============================================
@@ -86,7 +182,8 @@ async function extendSubscription(db, userId, durationMs, now = new Date()) {
 
     select: {
       id: true,
-      subscriptionExpiresAt: true,
+
+      [expiryField]: true,
     },
   });
 
@@ -94,19 +191,30 @@ async function extendSubscription(db, userId, durationMs, now = new Date()) {
     throw new AppError(404, "User not found.");
   }
 
+  const currentExpiry = user[expiryField];
+
+  if (
+    currentExpiry != null &&
+    (!(currentExpiry instanceof Date) ||
+      !Number.isFinite(currentExpiry.getTime()))
+  ) {
+    throw new AppError(500, "Invalid stored subscription expiry.");
+  }
+
   // ============================================
-  // CALCULATE EXPIRATION
+  // CALCULATE NEW EXPIRATION
   // ============================================
 
-  const base =
-    user.subscriptionExpiresAt && user.subscriptionExpiresAt > now
-      ? user.subscriptionExpiresAt
-      : now;
+  const base = currentExpiry && currentExpiry > now ? currentExpiry : now;
 
-  const subscriptionExpiresAt = new Date(base.getTime() + durationMs);
+  const newExpiry = new Date(base.getTime() + durationMs);
+
+  if (!Number.isFinite(newExpiry.getTime())) {
+    throw new AppError(400, "Invalid subscription expiration.");
+  }
 
   // ============================================
-  // UPDATE STANDARD SUBSCRIPTION
+  // UPDATE SELECTED SUBSCRIPTION ONLY
   // ============================================
 
   await db.user.update({
@@ -115,11 +223,11 @@ async function extendSubscription(db, userId, durationMs, now = new Date()) {
     },
 
     data: {
-      subscriptionExpiresAt,
+      [expiryField]: newExpiry,
     },
   });
 
-  return subscriptionExpiresAt;
+  return newExpiry;
 }
 
 // ==============================================
@@ -128,5 +236,8 @@ async function extendSubscription(db, userId, durationMs, now = new Date()) {
 
 module.exports = {
   resolvePaymentPlan,
+
   extendSubscription,
+
+  getExpiryField,
 };

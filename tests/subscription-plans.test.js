@@ -263,16 +263,24 @@ test("preserves legacy Standard amount fallback", () => {
   assert.equal(plan.id, "monthly");
 });
 
-test("TV payment cannot be fulfilled as Standard", () => {
-  assert.throws(
-    () =>
-      resolvePaymentPlan({
-        product: "TV",
-        plan: "weekly",
-        amount: 100,
-      }),
-    /cannot be fulfilled yet/,
-  );
+test("TV weekly payment cannot resolve as Standard", () => {
+  const plan = resolvePaymentPlan({
+    product: "TV",
+
+    plan: "weekly",
+
+    amount: 100,
+
+    currency: "KES",
+  });
+
+  assert.equal(plan.product, "TV");
+
+  assert.equal(plan.id, "weekly");
+
+  assert.equal(plan.amountKes, 100);
+
+  assert.equal(plan.durationMs, 7 * 24 * 60 * 60 * 1000);
 });
 
 test("unknown payment product is rejected", () => {
@@ -296,4 +304,143 @@ test("invalid legacy payment amount is rejected", () => {
       }),
     /Invalid payment amount/,
   );
+});
+
+test("resolves a TV monthly payment", () => {
+  const plan = resolvePaymentPlan({
+    product: "TV",
+
+    plan: "monthly",
+
+    amount: 350,
+
+    currency: "KES",
+  });
+
+  assert.equal(plan.product, "TV");
+
+  assert.equal(plan.amountKes, 350);
+
+  assert.equal(plan.durationMs, 30 * 24 * 60 * 60 * 1000);
+});
+
+test("equal payment prices resolve different products and durations", () => {
+  const standard = resolvePaymentPlan({
+    product: "STANDARD",
+
+    plan: "monthly",
+
+    amount: 100,
+
+    currency: "KES",
+  });
+
+  const tv = resolvePaymentPlan({
+    product: "TV",
+
+    plan: "weekly",
+
+    amount: 100,
+
+    currency: "KES",
+  });
+
+  assert.equal(standard.amountKes, tv.amountKes);
+
+  assert.notEqual(standard.product, tv.product);
+
+  assert.notEqual(standard.durationMs, tv.durationMs);
+});
+
+test("rejects an underpaid TV subscription", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+
+        plan: "weekly",
+
+        amount: 30,
+
+        currency: "KES",
+      }),
+
+    /does not match/,
+  );
+});
+
+test("rejects an overpaid TV subscription with mismatched plan", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+
+        plan: "weekly",
+
+        amount: 350,
+
+        currency: "KES",
+      }),
+
+    /does not match/,
+  );
+});
+
+test("rejects TV payment with invalid currency", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+
+        plan: "weekly",
+
+        amount: 100,
+
+        currency: "USD",
+      }),
+
+    /does not match/,
+  );
+});
+
+test("does not infer a TV subscription plan from the payment amount", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+
+        amount: 350,
+
+        currency: "KES",
+      }),
+
+    /Invalid TV subscription plan/,
+  );
+});
+
+test("rejects unsupported TV subscription duration", () => {
+  assert.throws(
+    () =>
+      resolvePaymentPlan({
+        product: "TV",
+
+        plan: "yearly",
+
+        amount: 350,
+
+        currency: "KES",
+      }),
+
+    /Invalid TV subscription plan/,
+  );
+});
+
+test("legacy payment resolution retains Standard product", () => {
+  const plan = resolvePaymentPlan({
+    plan: "monthly",
+
+    amount: 100,
+  });
+
+  assert.equal(plan.product, "STANDARD");
 });
