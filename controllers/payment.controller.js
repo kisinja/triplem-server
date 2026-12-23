@@ -1,7 +1,6 @@
 const axios = require("axios");
 const prisma = require("../lib/prisma");
 const { AppError } = require("../middleware/error-handler");
-const { getPlan } = require("../middleware/auth");
 const {
   resolvePaymentPlan,
   extendSubscription,
@@ -23,11 +22,13 @@ const {
   claimProviderCheck,
   INITIAL_QUERY_DELAY_MS,
 } = require("../utils/payment-reconciliation");
+const { SUBSCRIPTION_PRODUCTS } = require("../config/subscription-plans");
+
 const {
-  SUBSCRIPTION_PRODUCTS,
-  getLegacyStandardPlans,
-  isValidSubscriptionPlan,
-} = require("../config/subscription-plans");
+  resolvePurchasePlan,
+  buildPaymentPlansResponse,
+  getPaymentAccountReference,
+} = require("../utils/payment-products");
 
 const CURRENCY = "KES";
 const DARAJA_TIMEOUT_MS = 15000;
@@ -161,17 +162,18 @@ async function queryDarajaPayment(payment) {
  * POST /api/payments/initialize
  *
  * Body:
+ *
  * {
  *   product?: "STANDARD" | "TV",
  *   plan: "weekly" | "monthly",
  *   phone: string
  * }
- *
- * Existing clients default to STANDARD.
- * TV purchases remain disabled until
- * product-specific fulfilment is implemented.
  */
 async function initialize(req, res) {
+  // ============================================
+  // AUTHENTICATED CUSTOMER
+  // ============================================
+
   const user = await prisma.user.findUnique({
     where: {
       id: req.userId,
@@ -182,31 +184,31 @@ async function initialize(req, res) {
     throw new AppError(401, "Please sign in.");
   }
 
-  const planId = req.body?.plan;
-  const phone = req.body?.phone;
-
-  const product =
-    req.body?.product === undefined
-      ? SUBSCRIPTION_PRODUCTS.STANDARD
-      : req.body.product;
-
   // ============================================
-  // VALIDATE INPUT
+  // RESOLVE SUBSCRIPTION PURCHASE
   // ============================================
 
-  // Existing clients can omit the product and
-  // continue purchasing Standard subscriptions.
+  const { product, plan } = resolvePurchasePlan({
+    product: req.body?.product,
 
-  if (product !== SUBSCRIPTION_PRODUCTS.STANDARD) {
+    plan: req.body?.plan,
+  });
+
+  // Additional protection against accidentally
+  // dispatching TV purchases in production.
+
+  if (product === SUBSCRIPTION_PRODUCTS.TV && !isSandbox) {
     throw new AppError(
-      400,
-      "The selected subscription product is not available for purchase yet.",
+      403,
+      "TV purchases are not available in production yet.",
     );
   }
 
-  if (!isValidSubscriptionPlan(planId)) {
-    throw new AppError(400, "Please select a valid subscription plan.");
-  }
+  // ============================================
+  // VALIDATE PHONE NUMBER
+  // ============================================
+
+  const phone = req.body?.phone;
 
   if (!phone) {
     throw new AppError(400, "Phone number is required for M-Pesa payment.");
@@ -221,16 +223,17 @@ async function initialize(req, res) {
     );
   }
 
-  const plan = getPlan(planId);
-
   // ============================================
   // RESERVE PAYMENT ATOMICALLY
   // ============================================
 
   const reservation = await reservePayment(prisma, {
     userId: user.id,
+
     product,
+
     plan,
+
     phone: formattedPhone,
   });
 
@@ -285,8 +288,7 @@ async function initialize(req, res) {
 
       CallBackURL: process.env.DARAJA_CALLBACK_URL,
 
-      AccountReference:
-        plan.id === "monthly" ? "TripleMMonthly" : "TripleMWeekly",
+      AccountReference: getPaymentAccountReference(product, plan.id),
 
       TransactionDesc: "Subscription",
     };
@@ -899,12 +901,17 @@ async function verify(req, res) {
 
 /**
  * GET /api/payments/plans
+ *
+ * GET /api/payments/plans?product=STANDARD
+ *
+ * GET /api/payments/plans?product=TV
  */
 async function listPlans(req, res) {
-  return res.json({
-    success: true,
-    plans: getLegacyStandardPlans(),
-  });
+  const response = buildPaymentPlansResponse(req.query.product);
+
+  res.set("Cache-Control", "no-store");
+
+  return res.json(response);
 }
 /**
  * POST /api/payments/daraja/callback
