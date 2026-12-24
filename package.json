@@ -15,6 +15,7 @@
     "test:payments": "node --test tests/payment-verification.test.js",
     "test:payment-init": "node --test tests/payment-initialization.test.js",
     "test:payment-reconciliation": "node --test tests/payment-reconciliation.test.js",
+    "test:payment-integration": "node --test tests/payment-controller.integration.test.js",
     "seed:dev": "node scripts/seed-dev.cjs"
   },
   "keywords": [
