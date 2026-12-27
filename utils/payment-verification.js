@@ -11,10 +11,11 @@ const { normalizeKenyanPhone } = require("./phone");
 // must not automatically fail a payment.
 
 const TERMINAL_FAILURE_CODES = new Set([
-  "1", // Insufficient balance
+  "1",    // Insufficient balance
   "1032", // Customer cancelled
   "1037", // Customer unreachable / timeout
   "2001", // Invalid PIN / initiator information
+  "9999", // Provider internal switching failure
 ]);
 
 // ==============================================

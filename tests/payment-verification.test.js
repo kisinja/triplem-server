@@ -383,7 +383,7 @@ test("keeps unknown provider outcomes unconfirmed", () => {
   assert.equal(
     classifyQueryResponse(PAYMENT, {
       ...QUERY,
-      ResultCode: "9999",
+      ResultCode: "9876",
     }).status,
     "UNCONFIRMED",
   );
@@ -421,4 +421,25 @@ test("rejects mismatched provider merchant ID", () => {
 
 test("handles unavailable provider response", () => {
   assert.equal(classifyQueryResponse(PAYMENT, null).status, "UNCONFIRMED");
+});
+
+
+test("recognizes verified provider internal switching failure", () => {
+  const result = classifyQueryResponse(PAYMENT, {
+    ...QUERY,
+    ResultCode: "9999",
+    ResultDesc: "Internal switch error",
+  });
+
+  assert.equal(result.status, "FAILED");
+});
+
+test("preserves unconfirmed status for a processing transaction", () => {
+  const result = classifyQueryResponse(PAYMENT, {
+    ...QUERY,
+    ResultCode: "4999",
+    ResultDesc: "The transaction is still under processing",
+  });
+
+  assert.equal(result.status, "UNCONFIRMED");
 });
