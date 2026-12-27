@@ -128,7 +128,43 @@ async function queryDarajaPayment(payment) {
       },
     );
 
-    return classifyQueryResponse(payment, data);
+    const verification = classifyQueryResponse(payment, data);
+
+    function safeProviderCode(value) {
+      if (typeof value !== "string" && typeof value !== "number") {
+        return null;
+      }
+
+      const code = String(value).trim();
+
+      return /^\d+(\.\d+)*$/.test(code) && code.length <= 32 ? code : null;
+    }
+
+    console.info("[Payments] Daraja query result", {
+      paymentId: payment.id,
+
+      environment: isSandbox ? "sandbox" : "production",
+
+      responseCode: safeProviderCode(data?.ResponseCode),
+
+      resultCode: safeProviderCode(data?.ResultCode),
+
+      errorCode: safeProviderCode(data?.errorCode),
+
+      hasCheckoutRequestId: Boolean(data?.CheckoutRequestID),
+
+      hasMerchantRequestId: Boolean(data?.MerchantRequestID),
+
+      checkoutRequestIdMatches:
+        data?.CheckoutRequestID === payment.checkoutRequestId,
+
+      merchantRequestIdMatches:
+        data?.MerchantRequestID === payment.merchantRequestId,
+
+      classifiedStatus: verification.status,
+    });
+
+    return verification;
   } catch (error) {
     // Never interpret a provider timeout or
     // network failure as a rejected payment.
