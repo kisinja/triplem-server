@@ -6,13 +6,9 @@ const {
   getTVPlaybackConfig,
 } = require("../config/playback");
 
-const {
-  validatePlaybackRequest,
-} = require("../validators/playback.validator");
+const { validatePlaybackRequest } = require("../validators/playback.validator");
 
-const {
-  resolveFullPlayback,
-} = require("../services/playback.service");
+const { resolveFullPlayback } = require("../services/playback.service");
 
 // ==============================================
 // TEST CONFIGURATION
@@ -24,23 +20,19 @@ function createEnvironment(overrides = {}) {
 
     TV_NATIVE_PLAYBACK_ENABLED: "true",
 
-    TV_NATIVE_PLAYBACK_ALLOWED_HOSTS:
-      "test-streams.mux.dev",
+    TV_NATIVE_PLAYBACK_ALLOWED_HOSTS: "test-streams.mux.dev",
 
-    TV_NATIVE_PLAYBACK_SOURCES:
-      JSON.stringify({
-        "movie:10378": {
-          title: "Big Buck Bunny",
+    TV_NATIVE_PLAYBACK_SOURCES: JSON.stringify({
+      "movie:10378": {
+        title: "Big Buck Bunny",
 
-          uri:
-            "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+        uri: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
 
-          contentType: "hls",
+        contentType: "hls",
 
-          attribution:
-            "Copyright 2008 Blender Foundation - CC BY 3.0",
-        },
-      }),
+        attribution: "Copyright 2008 Blender Foundation - CC BY 3.0",
+      },
+    }),
 
     ...overrides,
   };
@@ -51,19 +43,11 @@ function createEnvironment(overrides = {}) {
 // ==============================================
 
 test("TV playback is disabled by default", () => {
-  assert.equal(
-    isTVNativePlaybackEnabled({}),
-    false,
-  );
+  assert.equal(isTVNativePlaybackEnabled({}), false);
 });
 
 test("TV playback can be enabled in development", () => {
-  assert.equal(
-    isTVNativePlaybackEnabled(
-      createEnvironment(),
-    ),
-    true,
-  );
+  assert.equal(isTVNativePlaybackEnabled(createEnvironment()), true);
 });
 
 test("TV playback remains disabled in production", () => {
@@ -116,18 +100,11 @@ test("disabled TV playback does not expose sources", () => {
 });
 
 test("loads the independent TV source registry", () => {
-  const config = getTVPlaybackConfig(
-    createEnvironment(),
-  );
+  const config = getTVPlaybackConfig(createEnvironment());
 
   assert.equal(config.enabled, true);
 
-  assert.ok(
-    Object.hasOwn(
-      config.sources,
-      "movie:10378",
-    ),
-  );
+  assert.ok(Object.hasOwn(config.sources, "movie:10378"));
 });
 
 test("Standard sources are not inherited by TV", () => {
@@ -135,8 +112,7 @@ test("Standard sources are not inherited by TV", () => {
     createEnvironment({
       TV_NATIVE_PLAYBACK_SOURCES: "{}",
 
-      FULL_PLAYBACK_SOURCES:
-        '{"movie:123":{"title":"Standard source"}}',
+      FULL_PLAYBACK_SOURCES: '{"movie:123":{"title":"Standard source"}}',
     }),
   );
 
@@ -180,28 +156,17 @@ test("authorized TV sample resolves successfully", () => {
     {},
   );
 
-  const result = resolveFullPlayback(
-    request,
-    {
-      config: getTVPlaybackConfig(
-        createEnvironment(),
-      ),
+  const result = resolveFullPlayback(request, {
+    config: getTVPlaybackConfig(createEnvironment()),
 
-      blockedTitles: new Set(),
-    },
-  );
+    blockedTitles: new Set(),
+  });
 
   assert.equal(result.status, "ready");
 
-  assert.equal(
-    result.data.source.contentType,
-    "hls",
-  );
+  assert.equal(result.data.source.contentType, "hls");
 
-  assert.equal(
-    result.data.source.kind,
-    "full",
-  );
+  assert.equal(result.data.source.kind, "full");
 });
 
 test("blocked titles cannot resolve TV playback", () => {
@@ -213,18 +178,11 @@ test("blocked titles cannot resolve TV playback", () => {
     {},
   );
 
-  const result = resolveFullPlayback(
-    request,
-    {
-      config: getTVPlaybackConfig(
-        createEnvironment(),
-      ),
+  const result = resolveFullPlayback(request, {
+    config: getTVPlaybackConfig(createEnvironment()),
 
-      blockedTitles: new Set([
-        "movie:10378",
-      ]),
-    },
-  );
+    blockedTitles: new Set(["movie:10378"]),
+  });
 
   assert.equal(result.status, "blocked");
 });
@@ -238,21 +196,13 @@ test("unconfigured titles cannot resolve TV playback", () => {
     {},
   );
 
-  const result = resolveFullPlayback(
-    request,
-    {
-      config: getTVPlaybackConfig(
-        createEnvironment(),
-      ),
+  const result = resolveFullPlayback(request, {
+    config: getTVPlaybackConfig(createEnvironment()),
 
-      blockedTitles: new Set(),
-    },
-  );
+    blockedTitles: new Set(),
+  });
 
-  assert.equal(
-    result.status,
-    "unavailable",
-  );
+  assert.equal(result.status, "unavailable");
 });
 
 test("TV source on an unauthorized host is rejected", () => {
@@ -266,20 +216,59 @@ test("TV source on an unauthorized host is rejected", () => {
 
   const config = getTVPlaybackConfig(
     createEnvironment({
-      TV_NATIVE_PLAYBACK_ALLOWED_HOSTS:
-        "example.com",
+      TV_NATIVE_PLAYBACK_ALLOWED_HOSTS: "example.com",
     }),
   );
 
   assert.throws(
     () =>
-      resolveFullPlayback(
-        request,
-        {
-          config,
-          blockedTitles: new Set(),
-        },
-      ),
+      resolveFullPlayback(request, {
+        config,
+        blockedTitles: new Set(),
+      }),
     /Playback media host is not authorized/,
   );
+});
+
+test("TV playback requires explicit production approval", () => {
+  const env = createEnvironment({
+    NODE_ENV: "production",
+    TV_NATIVE_PLAYBACK_PRODUCTION_ENABLED: "true",
+  });
+
+  assert.equal(isTVNativePlaybackEnabled(env), true);
+});
+
+test("production approval cannot override a disabled TV flag", () => {
+  const env = createEnvironment({
+    NODE_ENV: "production",
+    TV_NATIVE_PLAYBACK_ENABLED: "false",
+    TV_NATIVE_PLAYBACK_PRODUCTION_ENABLED: "true",
+  });
+
+  assert.equal(isTVNativePlaybackEnabled(env), false);
+});
+
+test("production loads the authorized TV source registry", () => {
+  const config = getTVPlaybackConfig(
+    createEnvironment({
+      NODE_ENV: "production",
+      TV_NATIVE_PLAYBACK_PRODUCTION_ENABLED: "true",
+    }),
+  );
+
+  assert.equal(config.enabled, true);
+
+  assert.ok(Object.hasOwn(config.sources, "movie:10378"));
+
+  assert.ok(config.allowedHosts.has("test-streams.mux.dev"));
+});
+
+test("TV playback rejects an unsupported environment", () => {
+  const env = createEnvironment({
+    NODE_ENV: "test",
+    TV_NATIVE_PLAYBACK_PRODUCTION_ENABLED: "true",
+  });
+
+  assert.equal(isTVNativePlaybackEnabled(env), false);
 });
