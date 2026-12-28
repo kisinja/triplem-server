@@ -157,7 +157,11 @@ async function downloadRelease(req, res) {
   }
 
   // Validate again before redirecting.
-  const downloadUrl = validateDownloadUrl(release.downloadUrl, release.version);
+  const downloadUrl = validateDownloadUrl(
+    release.downloadUrl,
+    release.version,
+    release.platform,
+  );
 
   const result = await prisma.appRelease.updateMany({
     where: {

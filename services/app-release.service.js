@@ -53,11 +53,20 @@ function compareVersions(a, b) {
 }
 
 function parsePlatform(value = "ANDROID") {
-  if (typeof value !== "string" || value.toUpperCase() !== "ANDROID") {
-    throw new AppError(400, "Only Android releases are currently supported.");
+  if (typeof value !== "string") {
+    throw new AppError(400, "Invalid application platform.");
   }
 
-  return "ANDROID";
+  const platform = value.toUpperCase();
+
+  if (!["ANDROID", "ANDROID_TV"].includes(platform)) {
+    throw new AppError(
+      400,
+      "Only Android mobile and Android TV releases are currently supported.",
+    );
+  }
+
+  return platform;
 }
 
 function positiveInteger(value, label) {
@@ -91,7 +100,11 @@ function requiredString(value, label, maxLength) {
   return value.trim();
 }
 
-function validateDownloadUrl(value, version) {
+function validateDownloadUrl(value, version, platform = "ANDROID") {
+  const normalizedPlatform = parsePlatform(platform);
+
+  parseVersion(version, "Release version");
+
   const input = requiredString(value, "Download URL", 2048);
 
   const repository = process.env.APP_RELEASE_GITHUB_REPOSITORY?.trim();
@@ -111,6 +124,10 @@ function validateDownloadUrl(value, version) {
     throw new AppError(400, "Download URL is invalid.");
   }
 
+  // ==========================================
+  // VALIDATE DOWNLOAD HOST
+  // ==========================================
+
   if (
     url.protocol !== "https:" ||
     url.hostname !== "github.com" ||
@@ -126,25 +143,56 @@ function validateDownloadUrl(value, version) {
     );
   }
 
+  // ==========================================
+  // PLATFORM-SPECIFIC RELEASE CONFIGURATION
+  // ==========================================
+
+  const isTV = normalizedPlatform === "ANDROID_TV";
+
+  const expectedTag = isTV ? `tv-v${version}` : `v${version}`;
+
   const parts = url.pathname.split("/").filter(Boolean);
 
   const [owner, repo, releases, download, tag, asset] = parts;
 
   const actualRepository = `${owner}/${repo}`;
 
+  // ==========================================
+  // VALIDATE REPOSITORY AND RELEASE TAG
+  // ==========================================
+
   if (
     parts.length !== 6 ||
     actualRepository.toLowerCase() !== repository.toLowerCase() ||
     releases !== "releases" ||
     download !== "download" ||
-    tag !== `v${version}` ||
+    tag !== expectedTag ||
     !/^[A-Za-z0-9_.-]+\.apk$/i.test(asset ?? "")
   ) {
     throw new AppError(
       400,
-      `Download URL must point to an APK in the v${version} release of the configured repository.`,
+      `Download URL must point to an APK in the ${expectedTag} release of the configured repository.`,
     );
   }
+
+  // ==========================================
+  // VALIDATE PLATFORM-SPECIFIC APK
+  // ==========================================
+
+  if (isTV && asset !== "triple-m-tv.apk") {
+    throw new AppError(400, "Android TV releases must use triple-m-tv.apk.");
+  }
+
+  if (!isTV && asset.toLowerCase() === "triple-m-tv.apk") {
+    throw new AppError(
+      400,
+      "Android mobile releases cannot use the Android TV APK.",
+    );
+  }
+
+  // ==========================================
+  // RETURN VALIDATED URL
+  // ==========================================
 
   return url.toString();
 }
@@ -223,7 +271,7 @@ function validateReleaseInput(body, existing = null) {
 
     releaseNotes: requiredString(values.releaseNotes, "Release notes", 15000),
 
-    downloadUrl: validateDownloadUrl(values.downloadUrl, version),
+    downloadUrl: validateDownloadUrl(values.downloadUrl, version, platform),
 
     fileSizeBytes,
     minimumVersion,
