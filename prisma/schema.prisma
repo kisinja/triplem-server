@@ -76,6 +76,7 @@ enum AdminEmailStatus {
 enum AppPlatform {
   ANDROID
   IOS
+  ANDROID_TV
 }
 
 enum AppReleaseStatus {

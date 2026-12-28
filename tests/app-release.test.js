@@ -237,3 +237,216 @@ test("rejects direct download count manipulation", () => {
     }),
   );
 });
+
+// ==========================================
+// ANDROID TV RELEASE FIXTURES
+// ==========================================
+
+const TV_VERSION = "1.0.0";
+
+const TV_DOWNLOAD_URL =
+  `https://github.com/${TEST_REPOSITORY}` +
+  `/releases/download/tv-v${TV_VERSION}/triple-m-tv.apk`;
+
+const TV_INPUT = {
+  platform: "ANDROID_TV",
+  version: TV_VERSION,
+  buildNumber: 2,
+  title: "Triple M TV v1.0.0",
+  releaseNotes: "Initial Android TV release.",
+  downloadUrl: TV_DOWNLOAD_URL,
+  minimumVersion: "1.0.0",
+  minimumBuildNumber: 2,
+  forceUpdate: false,
+  fileSizeBytes: 100000000,
+};
+
+const TV_RELEASE = {
+  ...TV_INPUT,
+  id: "example-tv-release-id",
+  publishedAt: new Date(),
+};
+
+// ==========================================
+// PLATFORM VALIDATION
+// ==========================================
+
+test("accepts Android TV platform", () => {
+  assert.equal(parsePlatform("ANDROID_TV"), "ANDROID_TV");
+});
+
+test("accepts lowercase Android TV platform", () => {
+  assert.equal(parsePlatform("android_tv"), "ANDROID_TV");
+});
+
+test("preserves Android as the default platform", () => {
+  assert.equal(parsePlatform(), "ANDROID");
+});
+
+test("continues rejecting iOS releases", () => {
+  assert.throws(() => parsePlatform("IOS"));
+});
+
+test("rejects unknown release platforms", () => {
+  assert.throws(() => parsePlatform("WINDOWS"));
+});
+
+test("rejects invalid platform types", () => {
+  for (const platform of [null, 123, true, {}, [], ""]) {
+    assert.throws(() => parsePlatform(platform));
+  }
+});
+
+// ==========================================
+// ANDROID TV DOWNLOAD SECURITY
+// ==========================================
+
+test("accepts a valid Android TV APK URL", () => {
+  assert.equal(
+    validateDownloadUrl(TV_DOWNLOAD_URL, TV_VERSION, "ANDROID_TV"),
+    TV_DOWNLOAD_URL,
+  );
+});
+
+test("rejects a mobile APK URL for Android TV", () => {
+  assert.throws(() =>
+    validateDownloadUrl(TEST_DOWNLOAD_URL, TEST_VERSION, "ANDROID_TV"),
+  );
+});
+
+test("rejects an Android TV URL for mobile", () => {
+  assert.throws(() =>
+    validateDownloadUrl(TV_DOWNLOAD_URL, TV_VERSION, "ANDROID"),
+  );
+});
+
+test("rejects mobile filenames inside TV releases", () => {
+  assert.throws(() =>
+    validateDownloadUrl(
+      TV_DOWNLOAD_URL.replace("triple-m-tv.apk", "triple-m.apk"),
+      TV_VERSION,
+      "ANDROID_TV",
+    ),
+  );
+});
+
+test("rejects TV filenames inside mobile releases", () => {
+  assert.throws(() =>
+    validateDownloadUrl(
+      TEST_DOWNLOAD_URL.replace("triple-m.apk", "triple-m-tv.apk"),
+      TEST_VERSION,
+      "ANDROID",
+    ),
+  );
+});
+
+test("rejects mismatched TV release versions", () => {
+  assert.throws(() =>
+    validateDownloadUrl(TV_DOWNLOAD_URL, "1.1.0", "ANDROID_TV"),
+  );
+});
+
+test("rejects TV releases from unauthorized repositories", () => {
+  assert.throws(() =>
+    validateDownloadUrl(
+      "https://github.com/unknown/repo/releases/download/tv-v1.0.0/triple-m-tv.apk",
+      TV_VERSION,
+      "ANDROID_TV",
+    ),
+  );
+});
+
+test("preserves legacy mobile APK download URLs", () => {
+  assert.equal(
+    validateDownloadUrl(TEST_DOWNLOAD_URL, TEST_VERSION),
+    TEST_DOWNLOAD_URL,
+  );
+});
+
+// ==========================================
+// RELEASE INPUT VALIDATION
+// ==========================================
+
+test("accepts valid Android TV release input", () => {
+  const result = validateReleaseInput(TV_INPUT);
+
+  assert.equal(result.platform, "ANDROID_TV");
+  assert.equal(result.version, "1.0.0");
+  assert.equal(result.buildNumber, 2);
+  assert.equal(result.downloadUrl, TV_DOWNLOAD_URL);
+});
+
+test("preserves the platform when editing a TV release", () => {
+  const result = validateReleaseInput(
+    { title: "Updated TV release title" },
+    TV_RELEASE,
+  );
+
+  assert.equal(result.platform, "ANDROID_TV");
+  assert.equal(result.downloadUrl, TV_DOWNLOAD_URL);
+});
+
+test("rejects changing a TV release to mobile without changing its URL", () => {
+  assert.throws(() =>
+    validateReleaseInput({ platform: "ANDROID" }, TV_RELEASE),
+  );
+});
+
+test("rejects a TV release using mobile download information", () => {
+  assert.throws(() =>
+    validateReleaseInput({
+      ...TV_INPUT,
+      downloadUrl: TEST_DOWNLOAD_URL,
+    }),
+  );
+});
+
+// ==========================================
+// ANDROID TV UPDATE DECISIONS
+// ==========================================
+
+test("offers TV update to an older TV build", () => {
+  const result = getUpdateDecision(TV_RELEASE, "0.9.0", 1);
+
+  assert.equal(result.updateAvailable, true);
+  assert.equal(result.updateRequired, true);
+  assert.equal(result.latestRelease.platform, "ANDROID_TV");
+});
+
+test("does not prompt current Android TV installations", () => {
+  const result = getUpdateDecision(TV_RELEASE, "1.0.0", 2);
+
+  assert.equal(result.updateAvailable, false);
+  assert.equal(result.updateRequired, false);
+  assert.equal(result.status, "UP_TO_DATE");
+});
+
+test("does not offer Android TV downgrades", () => {
+  const result = getUpdateDecision(TV_RELEASE, "1.1.0", 3);
+
+  assert.equal(result.updateAvailable, false);
+  assert.equal(result.updateRequired, false);
+});
+
+test("supports optional Android TV updates", () => {
+  const result = getUpdateDecision(
+    {
+      ...TV_RELEASE,
+      minimumVersion: "0.9.0",
+      minimumBuildNumber: 1,
+    },
+    "0.9.0",
+    1,
+  );
+
+  assert.equal(result.updateAvailable, true);
+  assert.equal(result.updateRequired, false);
+});
+
+test("returns no update when no TV release is published", () => {
+  const result = getUpdateDecision(null, "1.0.0", 2);
+
+  assert.equal(result.status, "NO_RELEASE");
+  assert.equal(result.latestRelease, null);
+  assert.equal(result.updateAvailable, false);
+});
