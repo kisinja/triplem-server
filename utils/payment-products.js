@@ -14,10 +14,29 @@ const {
 // ==============================================
 
 function isTVPurchaseEnabled(env = process.env) {
-  return (
-    env.TV_SUBSCRIPTION_PAYMENTS_ENABLED === "true" &&
-    env.DARAJA_ENV === "sandbox"
-  );
+  // TV purchases must be explicitly enabled.
+
+  if (env.TV_SUBSCRIPTION_PAYMENTS_ENABLED !== "true") {
+    return false;
+  }
+
+  // Allow controlled sandbox testing.
+
+  if (env.DARAJA_ENV === "sandbox") {
+    return true;
+  }
+
+  // Production requires separate approval.
+  // This prevents accidentally activating
+  // real TV subscription payments.
+
+  if (env.DARAJA_ENV === "production") {
+    return env.TV_SUBSCRIPTION_PRODUCTION_APPROVED === "true";
+  }
+
+  // Unknown or missing payment environment.
+
+  return false;
 }
 
 // ==============================================

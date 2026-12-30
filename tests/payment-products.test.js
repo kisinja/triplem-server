@@ -395,3 +395,120 @@ test("rejects invalid reference product", () => {
     /Invalid subscription payment reference/,
   );
 });
+
+// ==============================================
+// PRODUCTION TV PURCHASE APPROVAL
+// ==============================================
+
+const APPROVED_PRODUCTION = Object.freeze({
+  DARAJA_ENV: "production",
+
+  TV_SUBSCRIPTION_PAYMENTS_ENABLED: "true",
+
+  TV_SUBSCRIPTION_PRODUCTION_APPROVED: "true",
+});
+
+test("explicit approval enables TV purchases in production", () => {
+  assert.equal(isTVPurchaseEnabled(APPROVED_PRODUCTION), true);
+});
+
+test("production TV purchases require explicit approval", () => {
+  assert.equal(
+    isTVPurchaseEnabled({
+      DARAJA_ENV: "production",
+
+      TV_SUBSCRIPTION_PAYMENTS_ENABLED: "true",
+    }),
+    false,
+  );
+});
+
+test("production approval cannot override a disabled TV payment flag", () => {
+  assert.equal(
+    isTVPurchaseEnabled({
+      ...APPROVED_PRODUCTION,
+
+      TV_SUBSCRIPTION_PAYMENTS_ENABLED: "false",
+    }),
+    false,
+  );
+});
+
+test("production rejects invalid approval values", () => {
+  for (const approval of [undefined, "false", "yes", "TRUE", "1"]) {
+    assert.equal(
+      isTVPurchaseEnabled({
+        ...APPROVED_PRODUCTION,
+
+        TV_SUBSCRIPTION_PRODUCTION_APPROVED: approval,
+      }),
+      false,
+    );
+  }
+});
+
+test("production approval cannot enable an unsupported payment environment", () => {
+  assert.equal(
+    isTVPurchaseEnabled({
+      ...APPROVED_PRODUCTION,
+
+      DARAJA_ENV: "unknown",
+    }),
+    false,
+  );
+});
+
+test("approved production TV weekly plan costs KES 100", () => {
+  const result = resolvePurchasePlan(
+    {
+      product: "TV",
+
+      plan: "weekly",
+    },
+    APPROVED_PRODUCTION,
+  );
+
+  assert.equal(result.product, "TV");
+
+  assert.equal(result.plan.amountKes, 100);
+
+  assert.equal(result.plan.durationDays, 7);
+});
+
+test("approved production TV monthly plan costs KES 350", () => {
+  const result = resolvePurchasePlan(
+    {
+      product: "TV",
+
+      plan: "monthly",
+    },
+    APPROVED_PRODUCTION,
+  );
+
+  assert.equal(result.product, "TV");
+
+  assert.equal(result.plan.amountKes, 350);
+
+  assert.equal(result.plan.durationDays, 30);
+});
+
+test("TV plans advertise purchase availability after production approval", () => {
+  const response = buildPaymentPlansResponse("TV", APPROVED_PRODUCTION);
+
+  assert.equal(response.product, "TV");
+
+  assert.equal(response.purchaseEnabled, true);
+});
+
+test("Standard purchases remain enabled independently of TV production approval", () => {
+  assert.equal(
+    isProductPurchaseEnabled("STANDARD", {
+      DARAJA_ENV: "production",
+
+      TV_SUBSCRIPTION_PAYMENTS_ENABLED: "false",
+
+      TV_SUBSCRIPTION_PRODUCTION_APPROVED: "false",
+    }),
+    true,
+  );
+});

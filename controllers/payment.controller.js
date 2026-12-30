@@ -230,16 +230,6 @@ async function initialize(req, res) {
     plan: req.body?.plan,
   });
 
-  // Additional protection against accidentally
-  // dispatching TV purchases in production.
-
-  if (product === SUBSCRIPTION_PRODUCTS.TV && !isSandbox) {
-    throw new AppError(
-      403,
-      "TV purchases are not available in production yet.",
-    );
-  }
-
   // ============================================
   // VALIDATE PHONE NUMBER
   // ============================================
