@@ -282,17 +282,28 @@ function createFixture(t, options = {}) {
 
   const environment = {
     NODE_ENV: "test",
-    DARAJA_ENV: "sandbox",
+
+    DARAJA_ENV: options.darajaEnvironment ?? "sandbox",
+
     DARAJA_CONSUMER_KEY: "mock-consumer-key",
     DARAJA_CONSUMER_SECRET: "mock-consumer-secret",
     DARAJA_SHORTCODE: "174379",
+    DARAJA_TILL_NUMBER: "123456",
     DARAJA_PASSKEY: "mock-passkey",
 
     DARAJA_CALLBACK_URL: "https://example.invalid/api/payments/daraja/callback",
 
-    TV_SUBSCRIPTION_PAYMENTS_ENABLED: "true",
+    TV_SUBSCRIPTION_PAYMENTS_ENABLED: options.tvPaymentsEnabled ?? "true",
+
+    TV_SUBSCRIPTION_PRODUCTION_APPROVED: options.productionApproved ?? "false",
+
     ENABLE_PAYMENT_RECONCILIATION: "false",
   };
+
+  const expectedDarajaOrigin =
+    environment.DARAJA_ENV === "production"
+      ? "https://api.safaricom.co.ke"
+      : "https://sandbox.safaricom.co.ke";
 
   const previousEnvironment = {};
 
@@ -307,7 +318,7 @@ function createFixture(t, options = {}) {
 
   const axios = {
     async get(url) {
-      assert.ok(url.startsWith("https://sandbox.safaricom.co.ke"));
+      assert.equal(new URL(url).origin, expectedDarajaOrigin);
 
       assert.ok(url.includes(OAUTH_PATH));
 
@@ -330,7 +341,7 @@ function createFixture(t, options = {}) {
     },
 
     async post(url, payload) {
-      assert.ok(url.startsWith("https://sandbox.safaricom.co.ke"));
+      assert.equal(new URL(url).origin, expectedDarajaOrigin);
 
       // STK Push initialization
       if (url.endsWith(STK_PATH)) {
@@ -1066,7 +1077,6 @@ test("definitively failed initialization can be verified without querying Daraja
   assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
 });
 
-
 // ==============================================
 // DARAJA CALLBACK FIXTURE
 // ==============================================
@@ -1121,171 +1131,113 @@ function makeControllerCallback(
 // VERIFIED SUCCESS CALLBACK
 // ==============================================
 
-test(
-  "valid callback activates access only after independent verification",
-  async (t) => {
-    const fixture = createFixture(t);
+test("valid callback activates access only after independent verification", async (t) => {
+  const fixture = createFixture(t);
 
-    const initialized = await fixture.initialize({
-      product: "TV",
-      plan: "weekly",
-    });
+  const initialized = await fixture.initialize({
+    product: "TV",
+    plan: "weekly",
+  });
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    const payment = fixture.db.payments[0];
+  const payment = fixture.db.payments[0];
 
-    const result = await fixture.callback(
-      makeControllerCallback(payment),
-    );
+  const result = await fixture.callback(makeControllerCallback(payment));
 
-    assert.equal(result.statusCode, 200);
-    assert.equal(result.body.ResultCode, 0);
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.body.ResultCode, 0);
 
-    assert.equal(fixture.calls.verification.length, 1);
+  assert.equal(fixture.calls.verification.length, 1);
 
-    assert.equal(payment.status, "SUCCEEDED");
+  assert.equal(payment.status, "SUCCEEDED");
 
-    assert.ok(
-      fixture.db.users[0].tvSubscriptionExpiresAt,
-    );
+  assert.ok(fixture.db.users[0].tvSubscriptionExpiresAt);
 
-    assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
-    );
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
 
-    // Callback receipt alone is not independently
-    // authenticated by the provider query.
-    assert.equal(payment.mpesaReceipt, null);
-  },
-);
+  // Callback receipt alone is not independently
+  // authenticated by the provider query.
+  assert.equal(payment.mpesaReceipt, null);
+});
 
 // ==============================================
 // DUPLICATE CALLBACK DELIVERY
 // ==============================================
 
-test(
-  "duplicate successful callbacks do not activate access twice",
-  async (t) => {
-    const fixture = createFixture(t);
+test("duplicate successful callbacks do not activate access twice", async (t) => {
+  const fixture = createFixture(t);
 
-    const initialized = await fixture.initialize();
+  const initialized = await fixture.initialize();
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    const body = makeControllerCallback(
-      fixture.db.payments[0],
-    );
+  const body = makeControllerCallback(fixture.db.payments[0]);
 
-    await fixture.callback(body);
+  await fixture.callback(body);
 
-    assert.equal(
-      fixture.db.payments[0].status,
-      "SUCCEEDED",
-    );
+  assert.equal(fixture.db.payments[0].status, "SUCCEEDED");
 
-    const expiry =
-      fixture.db.users[0]
-        .subscriptionExpiresAt
-        .getTime();
+  const expiry = fixture.db.users[0].subscriptionExpiresAt.getTime();
 
-    await fixture.callback(body);
+  await fixture.callback(body);
 
-    assert.equal(
-      fixture.db.users[0]
-        .subscriptionExpiresAt
-        .getTime(),
-      expiry,
-    );
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt.getTime(), expiry);
 
-    assert.equal(fixture.calls.verification.length, 1);
-    assert.equal(fixture.calls.emails.length, 1);
-    assert.equal(fixture.calls.commissions.length, 1);
-  },
-);
+  assert.equal(fixture.calls.verification.length, 1);
+  assert.equal(fixture.calls.emails.length, 1);
+  assert.equal(fixture.calls.commissions.length, 1);
+});
 
 // ==============================================
 // UNCONFIRMED SUCCESS NOTIFICATION
 // ==============================================
 
-test(
-  "successful callback cannot activate access when provider outcome is unconfirmed",
-  async (t) => {
-    const fixture = createFixture(t, {
-      queryResponse: {
-        ResultCode: null,
-      },
-    });
+test("successful callback cannot activate access when provider outcome is unconfirmed", async (t) => {
+  const fixture = createFixture(t, {
+    queryResponse: {
+      ResultCode: null,
+    },
+  });
 
-    const initialized = await fixture.initialize();
+  const initialized = await fixture.initialize();
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    await fixture.callback(
-      makeControllerCallback(
-        fixture.db.payments[0],
-      ),
-    );
+  await fixture.callback(makeControllerCallback(fixture.db.payments[0]));
 
-    assert.equal(fixture.calls.verification.length, 1);
+  assert.equal(fixture.calls.verification.length, 1);
 
-    assert.equal(
-      fixture.db.payments[0].status,
-      "PENDING",
-    );
+  assert.equal(fixture.db.payments[0].status, "PENDING");
 
-    assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
-    );
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
 
-    assert.equal(fixture.calls.emails.length, 0);
-  },
-);
+  assert.equal(fixture.calls.emails.length, 0);
+});
 
 // ==============================================
 // CALLBACK DOES NOT OVERRIDE PROVIDER TRUTH
 // ==============================================
 
-test(
-  "failed callback cannot override independently verified success",
-  async (t) => {
-    const fixture = createFixture(t);
+test("failed callback cannot override independently verified success", async (t) => {
+  const fixture = createFixture(t);
 
-    const initialized = await fixture.initialize();
+  const initialized = await fixture.initialize();
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    await fixture.callback(
-      makeControllerCallback(
-        fixture.db.payments[0],
-        {
-          resultCode: 1032,
-        },
-      ),
-    );
+  await fixture.callback(
+    makeControllerCallback(fixture.db.payments[0], {
+      resultCode: 1032,
+    }),
+  );
 
-    assert.equal(fixture.calls.verification.length, 1);
+  assert.equal(fixture.calls.verification.length, 1);
 
-    assert.equal(
-      fixture.db.payments[0].status,
-      "SUCCEEDED",
-    );
+  assert.equal(fixture.db.payments[0].status, "SUCCEEDED");
 
-    assert.ok(
-      fixture.db.users[0].subscriptionExpiresAt,
-    );
-  },
-);
+  assert.ok(fixture.db.users[0].subscriptionExpiresAt);
+});
 
 // ==============================================
 // INVALID CALLBACK METADATA
@@ -1315,174 +1267,312 @@ const INVALID_CALLBACK_CASES = [
 ];
 
 for (const scenario of INVALID_CALLBACK_CASES) {
-  test(
-    `${scenario.description} cannot activate a subscription`,
-    async (t) => {
-      const fixture = createFixture(t);
+  test(`${scenario.description} cannot activate a subscription`, async (t) => {
+    const fixture = createFixture(t);
 
-      const initialized = await fixture.initialize();
+    const initialized = await fixture.initialize();
 
-      fixture.makePaymentDue(
-        initialized.body.reference,
-      );
+    fixture.makePaymentDue(initialized.body.reference);
 
-      const body = makeControllerCallback(
-        fixture.db.payments[0],
-        scenario.overrides,
-      );
+    const body = makeControllerCallback(
+      fixture.db.payments[0],
+      scenario.overrides,
+    );
 
-      const response = await fixture.callback(body);
+    const response = await fixture.callback(body);
 
-      assert.equal(response.body.ResultCode, 0);
+    assert.equal(response.body.ResultCode, 0);
 
-      assert.equal(
-        fixture.db.payments[0].status,
-        "PENDING",
-      );
+    assert.equal(fixture.db.payments[0].status, "PENDING");
 
-      assert.equal(fixture.calls.verification.length, 0);
+    assert.equal(fixture.calls.verification.length, 0);
 
-      assert.equal(
-        fixture.db.users[0].subscriptionExpiresAt,
-        null,
-      );
+    assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
 
-      assert.equal(fixture.calls.emails.length, 0);
-      assert.equal(fixture.calls.commissions.length, 0);
-    },
-  );
+    assert.equal(fixture.calls.emails.length, 0);
+    assert.equal(fixture.calls.commissions.length, 0);
+  });
 }
 
 // ==============================================
 // MERCHANT IDENTIFIER MISMATCH
 // ==============================================
 
-test(
-  "callback with mismatched merchant ID is ignored",
-  async (t) => {
-    const fixture = createFixture(t);
+test("callback with mismatched merchant ID is ignored", async (t) => {
+  const fixture = createFixture(t);
 
-    const initialized = await fixture.initialize();
+  const initialized = await fixture.initialize();
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    await fixture.callback(
-      makeControllerCallback(
-        fixture.db.payments[0],
-        {
-          merchantRequestId:
-            "unrelated-merchant-reference",
-        },
-      ),
-    );
+  await fixture.callback(
+    makeControllerCallback(fixture.db.payments[0], {
+      merchantRequestId: "unrelated-merchant-reference",
+    }),
+  );
 
-    assert.equal(fixture.calls.verification.length, 0);
+  assert.equal(fixture.calls.verification.length, 0);
 
-    assert.equal(
-      fixture.db.payments[0].status,
-      "PENDING",
-    );
+  assert.equal(fixture.db.payments[0].status, "PENDING");
 
-    assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
-    );
-  },
-);
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
+});
 
 // ==============================================
 // UNKNOWN CHECKOUT IDENTIFIER
 // ==============================================
 
-test(
-  "callback with unknown checkout ID is ignored",
-  async (t) => {
-    const fixture = createFixture(t);
+test("callback with unknown checkout ID is ignored", async (t) => {
+  const fixture = createFixture(t);
 
-    const initialized = await fixture.initialize();
+  const initialized = await fixture.initialize();
 
-    fixture.makePaymentDue(
-      initialized.body.reference,
-    );
+  fixture.makePaymentDue(initialized.body.reference);
 
-    await fixture.callback(
-      makeControllerCallback(
-        fixture.db.payments[0],
-        {
-          checkoutRequestId:
-            "unknown-checkout-reference",
-        },
-      ),
-    );
+  await fixture.callback(
+    makeControllerCallback(fixture.db.payments[0], {
+      checkoutRequestId: "unknown-checkout-reference",
+    }),
+  );
 
-    assert.equal(fixture.calls.verification.length, 0);
+  assert.equal(fixture.calls.verification.length, 0);
 
-    assert.equal(
-      fixture.db.payments[0].status,
-      "PENDING",
-    );
+  assert.equal(fixture.db.payments[0].status, "PENDING");
 
-    assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
-    );
-  },
-);
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
+});
 
 // ==============================================
 // MALFORMED CALLBACK
 // ==============================================
 
-test(
-  "malformed callback is acknowledged without creating payment records",
-  async (t) => {
-    const fixture = createFixture(t);
+test("malformed callback is acknowledged without creating payment records", async (t) => {
+  const fixture = createFixture(t);
 
-    const response = await fixture.callback({});
+  const response = await fixture.callback({});
 
-    assert.equal(response.statusCode, 200);
-    assert.equal(response.body.ResultCode, 0);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.ResultCode, 0);
 
-    assert.equal(fixture.db.payments.length, 0);
-    assert.equal(fixture.calls.verification.length, 0);
+  assert.equal(fixture.db.payments.length, 0);
+  assert.equal(fixture.calls.verification.length, 0);
 
-    assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
-    );
-  },
-);
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
+});
 
 // ==============================================
 // CALLBACK RECONCILIATION COOLDOWN
 // ==============================================
 
-test(
-  "callback received during cooldown does not trigger an early provider query",
-  async (t) => {
-    const fixture = createFixture(t);
+test("callback received during cooldown does not trigger an early provider query", async (t) => {
+  const fixture = createFixture(t);
 
-    await fixture.initialize();
+  await fixture.initialize();
 
+  const payment = fixture.db.payments[0];
+
+  payment.nextProviderCheckAt = new Date(Date.now() + 60000);
+
+  await fixture.callback(makeControllerCallback(payment));
+
+  assert.equal(fixture.calls.verification.length, 0);
+
+  assert.equal(payment.status, "PENDING");
+
+  assert.equal(fixture.db.users[0].subscriptionExpiresAt, null);
+});
+
+// ==============================================
+// PRODUCTION TV PAYMENT CONFIGURATION
+// ==============================================
+
+const PRODUCTION_OPTIONS = {
+  darajaEnvironment: "production",
+  tvPaymentsEnabled: "true",
+  productionApproved: "true",
+};
+
+// ==============================================
+// SUCCESSFUL PRODUCTION TV PURCHASES
+// ==============================================
+
+for (const plan of PLANS.filter((item) => item.product === "TV")) {
+  test(`production TV ${plan.plan} activates only TV access`, async (t) => {
+    const fixture = createFixture(t, PRODUCTION_OPTIONS);
+
+    const initialized = await fixture.initialize({
+      product: "TV",
+      plan: plan.plan,
+    });
+
+    assert.equal(initialized.statusCode, 201);
+    assert.equal(initialized.body.product, "TV");
+    assert.equal(initialized.body.status, "PENDING");
+    assert.equal(initialized.body.amount, plan.amount);
+
+    assert.equal(fixture.calls.authentication, 1);
+    assert.equal(fixture.calls.initialization.length, 1);
+
+    const request = fixture.calls.initialization[0];
+
+    // Validate production STK Push configuration.
+
+    assert.equal(request.TransactionType, "CustomerBuyGoodsOnline");
+
+    assert.equal(request.Amount, plan.amount);
+    assert.equal(request.BusinessShortCode, "174379");
+    assert.equal(request.PartyB, "123456");
+    assert.equal(request.PartyA, "254712345678");
+    assert.equal(request.PhoneNumber, "254712345678");
+
+    // Initialization must not activate access.
+
+    const userBeforeVerification = fixture.db.users[0];
+
+    assert.equal(userBeforeVerification.tvSubscriptionExpiresAt, null);
+
+    assert.equal(userBeforeVerification.subscriptionExpiresAt, null);
+
+    // Make the payment eligible for reconciliation.
+
+    fixture.makePaymentDue(initialized.body.reference);
+
+    const verified = await fixture.verify(initialized.body.reference);
+
+    assert.equal(verified.statusCode, 200);
+    assert.equal(verified.body.status, "SUCCEEDED");
+    assert.equal(verified.body.product, "TV");
+
+    const user = fixture.db.users[0];
     const payment = fixture.db.payments[0];
 
-    payment.nextProviderCheckAt = new Date(
-      Date.now() + 60000,
-    );
+    assert.equal(payment.status, "SUCCEEDED");
+    assert.ok(payment.paidAt instanceof Date);
 
-    await fixture.callback(
-      makeControllerCallback(payment),
-    );
-
-    assert.equal(fixture.calls.verification.length, 0);
-
-    assert.equal(payment.status, "PENDING");
+    assert.ok(user.tvSubscriptionExpiresAt instanceof Date);
 
     assert.equal(
-      fixture.db.users[0].subscriptionExpiresAt,
-      null,
+      user.tvSubscriptionExpiresAt.getTime(),
+      payment.paidAt.getTime() + plan.days * DAY_MS,
     );
-  },
-);
+
+    // TV payments cannot activate Standard access.
+
+    assert.equal(user.subscriptionExpiresAt, null);
+
+    assert.equal(fixture.calls.verification.length, 1);
+    assert.equal(fixture.calls.emails.length, 1);
+    assert.equal(fixture.calls.commissions.length, 1);
+  });
+}
+
+// ==============================================
+// PRODUCTION PURCHASE APPROVAL
+// ==============================================
+
+test("production TV purchases without approval never contact Daraja", async (t) => {
+  const fixture = createFixture(t, {
+    darajaEnvironment: "production",
+    tvPaymentsEnabled: "true",
+    productionApproved: "false",
+  });
+
+  await assert.rejects(() =>
+    fixture.initialize({
+      product: "TV",
+      plan: "weekly",
+    }),
+  );
+
+  assert.equal(fixture.calls.authentication, 0);
+  assert.equal(fixture.calls.initialization.length, 0);
+  assert.equal(fixture.db.payments.length, 0);
+});
+
+test("production approval cannot override disabled TV purchases", async (t) => {
+  const fixture = createFixture(t, {
+    darajaEnvironment: "production",
+    tvPaymentsEnabled: "false",
+    productionApproved: "true",
+  });
+
+  await assert.rejects(() =>
+    fixture.initialize({
+      product: "TV",
+      plan: "weekly",
+    }),
+  );
+
+  assert.equal(fixture.calls.authentication, 0);
+  assert.equal(fixture.calls.initialization.length, 0);
+  assert.equal(fixture.db.payments.length, 0);
+});
+
+// ==============================================
+// STANDARD PRODUCTION COMPATIBILITY
+// ==============================================
+
+test("Standard production payments remain available when TV payments are disabled", async (t) => {
+  const fixture = createFixture(t, {
+    darajaEnvironment: "production",
+    tvPaymentsEnabled: "false",
+    productionApproved: "false",
+  });
+
+  const initialized = await fixture.initialize({
+    product: "STANDARD",
+    plan: "weekly",
+  });
+
+  assert.equal(initialized.statusCode, 201);
+  assert.equal(initialized.body.product, "STANDARD");
+  assert.equal(initialized.body.amount, 30);
+
+  fixture.makePaymentDue(initialized.body.reference);
+
+  const verified = await fixture.verify(initialized.body.reference);
+
+  assert.equal(verified.body.status, "SUCCEEDED");
+
+  const user = fixture.db.users[0];
+
+  assert.ok(user.subscriptionExpiresAt instanceof Date);
+  assert.equal(user.tvSubscriptionExpiresAt, null);
+});
+
+// ==============================================
+// UNCONFIRMED PRODUCTION TV PAYMENT
+// ==============================================
+
+test("unconfirmed production TV payment cannot activate either subscription", async (t) => {
+  const fixture = createFixture(t, {
+    ...PRODUCTION_OPTIONS,
+
+    queryResponse: {
+      ResponseCode: "0",
+      ResultCode: "4999",
+      ResultDesc: "The transaction is still under processing",
+    },
+  });
+
+  const initialized = await fixture.initialize({
+    product: "TV",
+    plan: "weekly",
+  });
+
+  assert.equal(initialized.statusCode, 201);
+
+  fixture.makePaymentDue(initialized.body.reference);
+
+  const verified = await fixture.verify(initialized.body.reference);
+
+  assert.equal(verified.body.status, "PENDING");
+
+  const user = fixture.db.users[0];
+
+  assert.equal(user.tvSubscriptionExpiresAt, null);
+  assert.equal(user.subscriptionExpiresAt, null);
+
+  assert.equal(fixture.calls.emails.length, 0);
+  assert.equal(fixture.calls.commissions.length, 0);
+});
